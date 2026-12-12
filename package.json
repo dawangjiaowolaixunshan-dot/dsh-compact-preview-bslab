@@ -1,6 +1,6 @@
 {
   "name": "dsh-finder-reveal",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "DeepSeek Harness desktop power-pack: live task progress monitor, composer one-tap & 65% sweet-spot auto /compact, quick slash buttons, live-reload HTML error-fixing canvas, 3D STL/3MF preview, right-click Finder reveal & ZIP export, responsive Markdown table cards, and auto thread titling.",
   "type": "module",
   "license": "MIT",
@@ -28,6 +28,7 @@
   },
   "files": [
     "index.js",
+    "dsh-go-native.js",
     "client.js",
     "mesh-inspect.js",
     "cordis.patch.yml",
@@ -49,8 +50,77 @@
       "platform": "web"
     }
   },
+  "dshGo": {
+    "v": 1,
+    "minApp": "1.5.0",
+    "title": {
+      "zh": "效率工作台",
+      "en": "Workbench"
+    },
+    "icon": "bolt",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "live-strip",
+          "icon": "bolt",
+          "panel": "live-panel"
+        }
+      ],
+      "composer.actions": [
+        {
+          "id": "quick-compact",
+          "label": {
+            "zh": "压缩",
+            "en": "Compact"
+          },
+          "icon": "bolt",
+          "effect": {
+            "type": "command",
+            "name": "acompact"
+          }
+        },
+        {
+          "id": "auto-title",
+          "label": {
+            "zh": "起标题",
+            "en": "Title"
+          },
+          "icon": "sparkle",
+          "effect": {
+            "type": "command",
+            "name": "title"
+          }
+        }
+      ],
+      "panels": [
+        {
+          "id": "live-panel",
+          "title": {
+            "zh": "实时进度",
+            "en": "Live Monitor"
+          },
+          "icon": "chart",
+          "placement": [
+            "session.tab",
+            "chat.panel"
+          ]
+        },
+        {
+          "id": "tools-panel",
+          "title": {
+            "zh": "快捷工具",
+            "en": "Quick Tools"
+          },
+          "icon": "wrench",
+          "placement": [
+            "features"
+          ]
+        }
+      ]
+    }
+  },
   "scripts": {
-    "test": "node --test ./test.mjs ./wave4.test.mjs"
+    "test": "node --test ./test.mjs ./wave4.test.mjs ./dsh-go-native.test.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectMeshFile } from "./mesh-inspect.js";
+import { registerFinderRevealDshGoNative } from "./dsh-go-native.js";
 
 export const name = "dsh-finder-reveal";
 export const inject = ["commands"];
@@ -1312,6 +1313,7 @@ export function createDshLiveMonitor(ctx) {
   const cache = new Map(); // sessionId -> snapshot
   const liveStreamState = new Map(); // sessionId -> { active, kind, text, startedAt }
   const subscribers = new Set(); // Set<{ res, sessionId }>
+  const changeListeners = new Set(); // Set<() => void>
   let notifyTimer = null;
 
   const getSessionTitleAndCwd = (sid, sessionObj) => {
@@ -1432,6 +1434,11 @@ export function createDshLiveMonitor(ctx) {
 
   const broadcastNow = () => {
     notifyTimer = null;
+    for (const listener of [...changeListeners]) {
+      try {
+        listener();
+      } catch {}
+    }
     if (subscribers.size === 0) return;
     for (const sub of [...subscribers]) {
       void buildPayload(sub.sessionId)
@@ -1447,8 +1454,14 @@ export function createDshLiveMonitor(ctx) {
   };
 
   const scheduleBroadcast = () => {
-    if (subscribers.size === 0 || notifyTimer) return;
+    if ((subscribers.size === 0 && changeListeners.size === 0) || notifyTimer) return;
     notifyTimer = setTimeout(broadcastNow, 180);
+  };
+
+  const subscribeChange = (listener) => {
+    if (typeof listener !== "function") return () => {};
+    changeListeners.add(listener);
+    return () => changeListeners.delete(listener);
   };
 
   const disposers = [];
@@ -1612,9 +1625,10 @@ export function createDshLiveMonitor(ctx) {
       } catch {}
     }
     subscribers.clear();
+    changeListeners.clear();
   };
 
-  return { handleSnapshotRequest, handleStreamRequest, dispose };
+  return { handleSnapshotRequest, handleStreamRequest, buildPayload, subscribeChange, dispose };
 }
 
 const DEFAULT_PINNED_WORKSPACES_FILE = join(homedir(), ".dsh", "storages", "pinned-workspaces.json");
@@ -2154,6 +2168,7 @@ export function apply(ctx, config = {}) {
   if (typeof ctx?.effect === "function") {
     ctx.effect(() => () => liveMonitor.dispose());
   }
+  registerFinderRevealDshGoNative(ctx, { liveMonitor, config });
 
   const getWorkspaceRegistry = () => safeCtxGet(ctx, "workspaceRegistry");
   let routesMounted = false;
