@@ -15,8 +15,10 @@ window.__ModuleLoader__.load({
     const DOCK_ID = "dsh-finder-reveal-dock";
     const RADAR_DRAWER_ID = "dsh-finder-reveal-radar-drawer";
     const RESCUE_BTN_ID = "dsh-finder-reveal-rescue-btn";
+    const WS_PIN_FAB_ID = "dsh-finder-reveal-ws-pin-fab";
     const AUTO_COMPACT_KEY = "dfr_auto_compact_v1";
     const COLLAPSED_KEY = "dfr_dock_collapsed_v1";
+    const WS_PIN_CACHE_KEY = "dfr_pinned_workspaces_cache_v1";
 
     const WEB_EXT_RE = /\.(?:html?|xhtml|svg)$/i;
     const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|mkv)$/i;
@@ -756,6 +758,81 @@ table[data-dfr-table="1"] code {
   text-align: center;
   font-size: 12px;
   color: var(--dsw-alias-label-tertiary, rgba(127, 127, 127, 0.8));
+}
+[data-row-key^="workspace:"][data-dfr-ws-pinned="1"] {
+  position: relative;
+  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 7%, transparent);
+  box-shadow: inset 2.5px 0 0 var(--dsw-alias-state-business-primary, #4d6bfe);
+}
+[data-row-key^="workspace:"][data-dfr-ws-pinned="1"]:hover,
+[data-row-key^="workspace:"][data-dfr-ws-hover="1"] {
+  background-color: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}
+[data-row-key^="workspace:"][data-dfr-ws-pinned="1"]::before {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background-color: var(--dsw-alias-state-business-primary, #4d6bfe);
+  opacity: 0.78;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black'%3E%3Cpath d='M16 3a1 1 0 0 1 .7.3l4 4a1 1 0 0 1-.44 1.66l-2.75.79-3.17 3.17.6 3.59a1 1 0 0 1-1.69.87L10 14.13 5.21 18.92a1 1 0 1 1-1.42-1.42L8.58 12.7 5.34 9.46a1 1 0 0 1 .87-1.69l3.59.6 3.17-3.17.79-2.75A1 1 0 0 1 14.7 1.7L16 3z'/%3E%3C/svg%3E") no-repeat center / contain;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black'%3E%3Cpath d='M16 3a1 1 0 0 1 .7.3l4 4a1 1 0 0 1-.44 1.66l-2.75.79-3.17 3.17.6 3.59a1 1 0 0 1-1.69.87L10 14.13 5.21 18.92a1 1 0 1 1-1.42-1.42L8.58 12.7 5.34 9.46a1 1 0 0 1 .87-1.69l3.59.6 3.17-3.17.79-2.75A1 1 0 0 1 14.7 1.7L16 3z'/%3E%3C/svg%3E") no-repeat center / contain;
+  transition: opacity 0.12s ease;
+}
+[data-row-key^="workspace:"][data-dfr-ws-pinned="1"]:hover::before,
+[data-row-key^="workspace:"][data-dfr-ws-pinned="1"][data-dfr-ws-hover="1"]::before {
+  opacity: 0;
+}
+[data-row-key^="workspace:"][data-dfr-ws-pinned-last="1"] {
+  margin-bottom: 7px;
+}
+[data-row-key^="workspace:"][data-dfr-ws-pinned-last="1"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -4px;
+  height: 1px;
+  pointer-events: none;
+  background: var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.22));
+}
+#${WS_PIN_FAB_ID} {
+  position: fixed;
+  z-index: 1050;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.2));
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-2, rgba(32, 33, 38, 0.94)));
+  color: var(--dsw-alias-label-secondary, rgba(160, 160, 172, 0.92));
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+#${WS_PIN_FAB_ID}:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.22));
+  color: var(--dsw-alias-label-primary, #ffffff);
+  transform: scale(1.06);
+}
+#${WS_PIN_FAB_ID}[data-pinned="1"] {
+  color: var(--dsw-alias-state-business-primary, #4d6bfe);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 40%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 14%, var(--dsw-specific-sidebar-fill, #1e1f24));
+}
+#${WS_PIN_FAB_ID}[data-pinned="1"]:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 24%, var(--dsw-specific-sidebar-fill, #1e1f24));
+}
+#${WS_PIN_FAB_ID}[data-busy="1"] {
+  opacity: 0.55;
+  pointer-events: none;
 }
 `;
 
@@ -3329,6 +3406,450 @@ table[data-dfr-table="1"] code {
       };
     }
 
+    function installWorkspacePinController(ctx, options = {}) {
+      const rootDoc = options.document || document;
+      const win = options.window || window;
+      const fetchImpl = options.fetch || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+      const notify = options.showToast || showToast;
+      const apiBase = options.apiOrigin || getApiOrigin();
+
+      let pinnedIds = [];
+      try {
+        const cached = JSON.parse(win?.localStorage?.getItem?.(WS_PIN_CACHE_KEY) || "[]");
+        if (Array.isArray(cached)) pinnedIds = cached.filter((x) => typeof x === "string" && x.trim());
+      } catch {}
+
+      let workspacesSvc = null;
+      let disposed = false;
+      let busy = false;
+      let reconcileInFlight = false;
+      let lastKnownWorkspaceIds = new Set();
+      let hoveredRow = null;
+      let hoveredWorkspaceId = "";
+      let fabEl = null;
+      let syncDomTimer = null;
+
+      const menuListeners = new Set();
+      let menuVersion = 0;
+      const pinMenuObservable = {
+        getSnapshot: () => menuVersion,
+        subscribe: (listener) => {
+          menuListeners.add(listener);
+          return () => menuListeners.delete(listener);
+        },
+      };
+      const notifyPinChange = () => {
+        menuVersion += 1;
+        for (const fn of [...menuListeners]) {
+          try { fn(); } catch {}
+        }
+      };
+
+      const saveLocalCache = (ids) => {
+        try {
+          win?.localStorage?.setItem?.(WS_PIN_CACHE_KEY, JSON.stringify(ids));
+        } catch {}
+      };
+
+      const setPinnedIds = (nextIds) => {
+        const clean = [];
+        const seen = new Set();
+        for (const raw of Array.isArray(nextIds) ? nextIds : []) {
+          const id = typeof raw === "string" ? raw.trim() : "";
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          clean.push(id);
+        }
+        const same = clean.length === pinnedIds.length && clean.every((v, i) => v === pinnedIds[i]);
+        pinnedIds = clean;
+        saveLocalCache(clean);
+        syncPinnedRowAttributes();
+        updateFabVisual();
+        if (!same) notifyPinChange();
+      };
+
+      const getWorkspaceOrder = () => {
+        try {
+          const snap = workspacesSvc?.list?.getSnapshot?.();
+          if (Array.isArray(snap?.items)) {
+            return snap.items.map((w) => String(w?.workspaceId ?? w?.id ?? "").trim()).filter(Boolean);
+          }
+        } catch {}
+        return [];
+      };
+
+      const getWorkspaceTitle = (workspaceId, fallbackRow = null) => {
+        try {
+          const snap = workspacesSvc?.list?.getSnapshot?.();
+          const hit = snap?.items?.find?.((w) => String(w?.workspaceId ?? w?.id ?? "") === workspaceId);
+          if (hit?.title && String(hit.title).trim()) return String(hit.title).trim();
+          if (hit?.path) {
+            const parts = String(hit.path).replace(/[\\/]+$/, "").split(/[\\/]/);
+            if (parts.length > 0 && parts[parts.length - 1]) return parts[parts.length - 1];
+          }
+        } catch {}
+        const rowTitle = fallbackRow?.textContent?.trim?.();
+        return rowTitle || "该项目";
+      };
+
+      const syncPinnedRowAttributes = () => {
+        if (!rootDoc || typeof rootDoc.querySelectorAll !== "function") return;
+        const rows = rootDoc.querySelectorAll('[data-row-key^="workspace:"]');
+        const pinSet = new Set(pinnedIds);
+        let lastPinnedRow = null;
+        let hasUnpinnedRow = false;
+        for (const row of rows) {
+          const key = row.getAttribute?.("data-row-key") || "";
+          const wsId = key.startsWith("workspace:") ? key.slice("workspace:".length).trim() : "";
+          const isPinned = Boolean(wsId) && pinSet.has(wsId);
+          if (isPinned) {
+            if (row.getAttribute?.("data-dfr-ws-pinned") !== "1") {
+              row.setAttribute?.("data-dfr-ws-pinned", "1");
+            }
+            lastPinnedRow = row;
+          } else {
+            if (wsId) hasUnpinnedRow = true;
+            if (row.hasAttribute?.("data-dfr-ws-pinned")) {
+              row.removeAttribute?.("data-dfr-ws-pinned");
+            }
+          }
+          if (row.hasAttribute?.("data-dfr-ws-pinned-last")) {
+            row.removeAttribute?.("data-dfr-ws-pinned-last");
+          }
+        }
+        if (lastPinnedRow && hasUnpinnedRow) {
+          lastPinnedRow.setAttribute?.("data-dfr-ws-pinned-last", "1");
+        }
+      };
+
+      const scheduleSyncDom = () => {
+        if (syncDomTimer) clearTimeout(syncDomTimer);
+        syncDomTimer = setTimeout(() => {
+          syncDomTimer = null;
+          if (!disposed) syncPinnedRowAttributes();
+        }, 60);
+      };
+
+      const pinSvgMarkup = (isPinned) =>
+        isPinned
+          ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 3a1 1 0 0 1 .7.3l4 4a1 1 0 0 1-.44 1.66l-2.75.79-3.17 3.17.6 3.59a1 1 0 0 1-1.69.87L10 14.13 5.21 18.92a1 1 0 1 1-1.42-1.42L8.58 12.7 5.34 9.46a1 1 0 0 1 .87-1.69l3.59.6 3.17-3.17.79-2.75A1 1 0 0 1 14.7 1.7L16 3z"/></svg>'
+          : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+
+      const clearHoveredRow = () => {
+        if (hoveredRow?.hasAttribute?.("data-dfr-ws-hover")) {
+          hoveredRow.removeAttribute("data-dfr-ws-hover");
+        }
+        hoveredRow = null;
+        hoveredWorkspaceId = "";
+        if (fabEl) fabEl.style.display = "none";
+      };
+
+      const updateFabVisual = () => {
+        if (!fabEl || !hoveredWorkspaceId) return;
+        const isPinned = pinnedIds.includes(hoveredWorkspaceId);
+        const title = getWorkspaceTitle(hoveredWorkspaceId, hoveredRow);
+        fabEl.setAttribute("data-pinned", isPinned ? "1" : "0");
+        fabEl.setAttribute("data-busy", busy ? "1" : "0");
+        const tip = isPinned ? `取消置顶「${title}」` : `一键置顶「${title}」`;
+        fabEl.title = tip;
+        fabEl.setAttribute("aria-label", tip);
+        fabEl.innerHTML = pinSvgMarkup(isPinned);
+      };
+
+      const positionFabForRow = (row, workspaceId) => {
+        if (!fabEl || !row || typeof row.getBoundingClientRect !== "function") return;
+        const rowRect = row.getBoundingClientRect();
+        if (!rowRect || rowRect.width <= 0 || rowRect.height <= 0) {
+          clearHoveredRow();
+          return;
+        }
+        if (hoveredRow && hoveredRow !== row && hoveredRow.hasAttribute?.("data-dfr-ws-hover")) {
+          hoveredRow.removeAttribute("data-dfr-ws-hover");
+        }
+        hoveredRow = row;
+        hoveredWorkspaceId = workspaceId;
+        row.setAttribute?.("data-dfr-ws-hover", "1");
+
+        const fabSize = 22;
+        let left = rowRect.right - 56 - fabSize;
+        const lastChild = row.lastElementChild;
+        if (lastChild && typeof lastChild.getBoundingClientRect === "function" && lastChild.querySelector?.("button")) {
+          const actRect = lastChild.getBoundingClientRect();
+          if (actRect && actRect.width > 0) {
+            left = actRect.left - fabSize - 3;
+          }
+        }
+        const minLeft = rowRect.left + 32;
+        if (left < minLeft) left = Math.max(rowRect.left + 4, rowRect.right - fabSize - 4);
+        const top = rowRect.top + (rowRect.height - fabSize) / 2;
+
+        fabEl.style.left = `${Math.round(left)}px`;
+        fabEl.style.top = `${Math.round(top)}px`;
+        fabEl.style.display = "inline-flex";
+        updateFabVisual();
+      };
+
+      const runPinAction = async (workspaceId, action = "toggle", displayTitle = "") => {
+        const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
+        if (!id || busy || !fetchImpl) return null;
+        busy = true;
+        updateFabVisual();
+        try {
+          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ workspaceId: id, action }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data?.ok) {
+            notify(`置顶操作失败：${data?.error || `HTTP ${resp.status}`}`);
+            return null;
+          }
+          if (!data.appliedOnHost && Array.isArray(data.moves) && typeof workspacesSvc?.insertBefore === "function") {
+            for (const m of data.moves) {
+              try { await workspacesSvc.insertBefore(m.id, m.beforeId); } catch {}
+            }
+          }
+          setPinnedIds(data.pinnedIds || []);
+          const title = displayTitle || data.title || getWorkspaceTitle(id, hoveredRow);
+          if (action === "move-top") {
+            notify(`已将「${title}」移到最顶`);
+          } else if (data.pinned) {
+            notify(`已置顶项目「${title}」`);
+          } else {
+            notify(`已取消置顶「${title}」`);
+          }
+          clearHoveredRow();
+          return data;
+        } catch (err) {
+          notify(`置顶操作失败：${err instanceof Error ? err.message : String(err)}`);
+          return null;
+        } finally {
+          busy = false;
+          updateFabVisual();
+        }
+      };
+
+      const reconcilePinnedOrderIfNeeded = async () => {
+        if (disposed || reconcileInFlight || !fetchImpl || pinnedIds.length === 0) return;
+        const order = getWorkspaceOrder();
+        if (order.length <= 1) return;
+        const validPinned = pinnedIds.filter((id) => order.includes(id));
+        if (validPinned.length === 0) return;
+        const alreadyAtTop = validPinned.every((id, idx) => order[idx] === id);
+        if (alreadyAtTop) return;
+        reconcileInFlight = true;
+        try {
+          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "reconcile" }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data?.ok) {
+            if (!data.appliedOnHost && Array.isArray(data.moves) && typeof workspacesSvc?.insertBefore === "function") {
+              for (const m of data.moves) {
+                try { await workspacesSvc.insertBefore(m.id, m.beforeId); } catch {}
+              }
+            }
+            if (Array.isArray(data.pinnedIds)) setPinnedIds(data.pinnedIds);
+          }
+        } catch {} finally {
+          reconcileInFlight = false;
+        }
+      };
+
+      const loadInitialPins = async () => {
+        if (!fetchImpl) return;
+        try {
+          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, { method: "GET" });
+          const data = await resp.json().catch(() => ({}));
+          if (!disposed && resp.ok && data?.ok && Array.isArray(data.pinnedIds)) {
+            setPinnedIds(data.pinnedIds);
+            void reconcilePinnedOrderIfNeeded();
+          }
+        } catch {}
+      };
+
+      if (rootDoc?.body && typeof rootDoc.createElement === "function") {
+        rootDoc.getElementById?.(WS_PIN_FAB_ID)?.remove?.();
+        fabEl = rootDoc.createElement("button");
+        fabEl.id = WS_PIN_FAB_ID;
+        fabEl.type = "button";
+        fabEl.addEventListener?.("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        fabEl.addEventListener?.("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (hoveredWorkspaceId) {
+            void runPinAction(hoveredWorkspaceId, "toggle");
+          }
+        });
+        rootDoc.body.appendChild(fabEl);
+      }
+
+      const onPointerMove = (e) => {
+        if (disposed || !fabEl) return;
+        const target = e.target;
+        if (fabEl === target || fabEl.contains?.(target)) return;
+        const el = target && typeof target.closest === "function" ? target : target?.parentElement;
+        const row = el && typeof el.closest === "function" ? el.closest('[data-row-key^="workspace:"]') : null;
+        if (!row) {
+          if (hoveredRow) clearHoveredRow();
+          return;
+        }
+        const key = row.getAttribute?.("data-row-key") || "";
+        const wsId = key.startsWith("workspace:") ? key.slice("workspace:".length).trim() : "";
+        if (!wsId) {
+          if (hoveredRow) clearHoveredRow();
+          return;
+        }
+        positionFabForRow(row, wsId);
+      };
+
+      const onScrollOrResize = () => {
+        if (hoveredRow) clearHoveredRow();
+      };
+
+      rootDoc?.addEventListener?.("pointermove", onPointerMove, true);
+      rootDoc?.addEventListener?.("scroll", onScrollOrResize, true);
+      win?.addEventListener?.("resize", onScrollOrResize);
+      win?.addEventListener?.("blur", onScrollOrResize);
+
+      const cleanups = [];
+      const attachWorkspaces = (ws) => {
+        if (!ws || workspacesSvc === ws) return;
+        workspacesSvc = ws;
+        const handleSnapshot = () => {
+          const ids = getWorkspaceOrder();
+          let hasNewWorkspace = false;
+          if (lastKnownWorkspaceIds.size > 0) {
+            for (const id of ids) {
+              if (!lastKnownWorkspaceIds.has(id)) {
+                hasNewWorkspace = true;
+                break;
+              }
+            }
+          }
+          lastKnownWorkspaceIds = new Set(ids);
+          scheduleSyncDom();
+          if (hasNewWorkspace && pinnedIds.length > 0) {
+            void reconcilePinnedOrderIfNeeded();
+          }
+        };
+        handleSnapshot();
+        if (typeof ws.list?.subscribe === "function") {
+          const unsub = ws.list.subscribe(handleSnapshot);
+          if (typeof unsub === "function") cleanups.push(unsub);
+        }
+      };
+
+      const directWs = ctx?.workspaces ?? ctx?.get?.("workspaces");
+      if (directWs) {
+        attachWorkspaces(directWs);
+      } else if (typeof ctx?.inject === "function") {
+        try {
+          ctx.inject(["workspaces"], (sub) => {
+            attachWorkspaces(sub?.workspaces ?? sub?.get?.("workspaces"));
+          });
+        } catch {}
+      }
+
+      let menuRegistered = false;
+      const attachContextMenu = (contextMenus) => {
+        if (!contextMenus || typeof contextMenus.register !== "function" || menuRegistered) return;
+        menuRegistered = true;
+        try {
+          const offMenu = contextMenus.register({
+            id: "dfr.workspace.pin",
+            target: "workspace",
+            order: 40,
+            observe: () => {
+              const sources = [pinMenuObservable];
+              if (workspacesSvc?.list) sources.push(workspacesSvc.list);
+              return sources;
+            },
+            resolve: ({ workspaceId, displayTitle }) => {
+              const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
+              if (!id) return [];
+              const idx = pinnedIds.indexOf(id);
+              const isPinned = idx >= 0;
+              if (!isPinned) {
+                return [
+                  {
+                    id: "pin-workspace",
+                    label: "置顶项目",
+                    icon: { key: "workspace.pin" },
+                    run: () => {
+                      void runPinAction(id, "pin", displayTitle || "");
+                    },
+                  },
+                ];
+              }
+              const items = [];
+              if (idx > 0) {
+                items.push({
+                  id: "move-workspace-top",
+                  label: "移到最顶",
+                  icon: { key: "workspace.pin" },
+                  run: () => {
+                    void runPinAction(id, "move-top", displayTitle || "");
+                  },
+                });
+              }
+              items.push({
+                id: "unpin-workspace",
+                label: "取消置顶",
+                icon: { key: "workspace.unpin" },
+                run: () => {
+                  void runPinAction(id, "unpin", displayTitle || "");
+                },
+              });
+              return items;
+            },
+          });
+          if (typeof offMenu === "function") cleanups.push(offMenu);
+        } catch {}
+      };
+
+      const directMenus = ctx?.contextMenus ?? ctx?.get?.("contextMenus");
+      if (directMenus) {
+        attachContextMenu(directMenus);
+      } else if (typeof ctx?.inject === "function") {
+        try {
+          ctx.inject(["contextMenus"], (sub) => {
+            attachContextMenu(sub?.contextMenus ?? sub?.get?.("contextMenus"));
+          });
+        } catch {}
+      }
+
+      syncPinnedRowAttributes();
+      void loadInitialPins();
+
+      return {
+        syncDom: syncPinnedRowAttributes,
+        scheduleSyncDom,
+        getPinnedIds: () => [...pinnedIds],
+        runPinAction,
+        dispose: () => {
+          disposed = true;
+          if (syncDomTimer) clearTimeout(syncDomTimer);
+          clearHoveredRow();
+          rootDoc?.removeEventListener?.("pointermove", onPointerMove, true);
+          rootDoc?.removeEventListener?.("scroll", onScrollOrResize, true);
+          win?.removeEventListener?.("resize", onScrollOrResize);
+          win?.removeEventListener?.("blur", onScrollOrResize);
+          fabEl?.remove?.();
+          fabEl = null;
+          for (const fn of cleanups) {
+            try { fn(); } catch {}
+          }
+        },
+      };
+    }
+
     function apply(ctx) {
       if (typeof document === "undefined") return;
       const install = () => {
@@ -3394,6 +3915,14 @@ table[data-dfr-table="1"] code {
           }
         } catch (err) {
           console.warn("[dsh-finder-reveal] failed to register betterSidebar live-monitor tab:", err);
+        }
+
+        // Install one-click workspace pinning (floating hover pin button + native context menu + persistent markers).
+        let workspacePinCtrl = null;
+        try {
+          workspacePinCtrl = installWorkspacePinController(ctx);
+        } catch (err) {
+          console.warn("[dsh-finder-reveal] failed to install workspace pin controller:", err);
         }
 
         const onContextMenu = (e) => {
@@ -3556,17 +4085,20 @@ table[data-dfr-table="1"] code {
           ? new MutationObserver((mutations) => {
               let needTables = false;
               let needHeal = false;
+              let needWsPins = false;
               for (const m of mutations) {
                 if (m.type === "attributes" && m.attributeName === "data-lc-surface") {
                   needHeal = true;
                 } else if (m.addedNodes.length > 0 || m.removedNodes.length > 0 || m.type === "characterData") {
                   needTables = true;
                   needHeal = true;
+                  needWsPins = true;
                 }
-                if (needTables && needHeal) break;
+                if (needTables && needHeal && needWsPins) break;
               }
               if (needTables) scheduleEnhanceTables();
               if (needHeal) scheduleHealSurface();
+              if (needWsPins) workspacePinCtrl?.scheduleSyncDom?.();
             })
           : null;
         if (tableObserver && document.body) {
@@ -3609,6 +4141,9 @@ table[data-dfr-table="1"] code {
           try {
             if (typeof disposeRadarSidebarTab === "function") disposeRadarSidebarTab();
           } catch {}
+          try {
+            workspacePinCtrl?.dispose?.();
+          } catch {}
           document.removeEventListener("click", onClick, true);
           document.removeEventListener("contextmenu", onContextMenu, true);
           document.removeEventListener("pointerdown", onPointerDown, true);
@@ -3644,6 +4179,7 @@ table[data-dfr-table="1"] code {
     exports.reviveComposerBarSlot = reviveComposerBarSlot;
     exports.readContextPercent = readContextPercent;
     exports.createAutoCompactController = createAutoCompactController;
+    exports.installWorkspacePinController = installWorkspacePinController;
     return module.exports;
   },
 });

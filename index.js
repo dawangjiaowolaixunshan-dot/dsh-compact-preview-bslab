@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1617,6 +1617,324 @@ export function createDshLiveMonitor(ctx) {
   return { handleSnapshotRequest, handleStreamRequest, dispose };
 }
 
+const DEFAULT_PINNED_WORKSPACES_FILE = join(homedir(), ".dsh", "storages", "pinned-workspaces.json");
+
+export function readPinnedWorkspaceIds(storeFile = DEFAULT_PINNED_WORKSPACES_FILE) {
+  try {
+    if (!existsSync(storeFile)) return [];
+    const raw = JSON.parse(readFileSync(storeFile, "utf8"));
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.pinnedIds) ? raw.pinnedIds : [];
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+      const id = typeof item === "string" ? item.trim() : "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function writePinnedWorkspaceIds(pinnedIds, storeFile = DEFAULT_PINNED_WORKSPACES_FILE) {
+  const clean = [];
+  const seen = new Set();
+  for (const item of Array.isArray(pinnedIds) ? pinnedIds : []) {
+    const id = typeof item === "string" ? item.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    clean.push(id);
+  }
+  mkdirSync(dirname(storeFile), { recursive: true });
+  const payload = JSON.stringify(
+    {
+      version: 1,
+      pinnedIds: clean,
+      updatedAt: new Date().toISOString(),
+    },
+    null,
+    2,
+  );
+  const tmpFile = `${storeFile}.tmp.${process.pid}.${Date.now()}`;
+  writeFileSync(tmpFile, `${payload}\n`, "utf8");
+  renameSync(tmpFile, storeFile);
+  return clean;
+}
+
+/**
+ * Pure planner for pinning/unpinning/moving a workspace within DSH's durable workspace order.
+ * - `pin` / `move-top`: puts target at index 0 of pinned list and moves it before the current first item.
+ * - `unpin`: removes target from pinned list and places it right after the remaining pinned block.
+ * - `toggle`: pins if unpinned, unpins if already pinned.
+ */
+export function computeWorkspacePinOperation({ currentOrder = [], pinnedIds = [], targetId = "", action = "toggle" }) {
+  const order = Array.isArray(currentOrder) ? currentOrder.filter((id) => typeof id === "string" && id.trim()) : [];
+  const orderSet = new Set(order);
+  const target = typeof targetId === "string" ? targetId.trim() : "";
+  const validPinned = [];
+  const seen = new Set();
+  for (const rawId of Array.isArray(pinnedIds) ? pinnedIds : []) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || seen.has(id)) continue;
+    if (orderSet.size > 0 && !orderSet.has(id)) continue;
+    seen.add(id);
+    validPinned.push(id);
+  }
+
+  if (!target || (orderSet.size > 0 && !orderSet.has(target))) {
+    return {
+      ok: false,
+      error: "未找到对应项目",
+      pinnedIds: validPinned,
+      pinned: false,
+      moves: [],
+    };
+  }
+
+  const wasPinned = validPinned.includes(target);
+  const mode = action === "toggle" ? (wasPinned ? "unpin" : "pin") : action;
+
+  if (mode === "pin" || mode === "move-top") {
+    const nextPinned = [target, ...validPinned.filter((id) => id !== target)];
+    const moves = computeWorkspaceReconcileMoves({ currentOrder: order, pinnedIds: nextPinned });
+    return {
+      ok: true,
+      pinnedIds: nextPinned,
+      pinned: true,
+      moves,
+    };
+  }
+
+  if (mode === "unpin") {
+    const nextPinned = validPinned.filter((id) => id !== target);
+    const nextPinnedSet = new Set(nextPinned);
+    // First reconcile remaining pinned items to the top, then place the unpinned target
+    // right after the remaining pinned block (top of the unpinned section) so it never gets lost at the bottom.
+    const simOrder = [...order];
+    const moves = [];
+    const applySimMove = (id, beforeId) => {
+      const fromIdx = simOrder.indexOf(id);
+      if (fromIdx < 0) return;
+      if (beforeId === id) return;
+      const without = simOrder.filter((x) => x !== id);
+      const insertAt = beforeId === undefined ? without.length : without.indexOf(beforeId);
+      if (insertAt < 0) return;
+      const next = [...without.slice(0, insertAt), id, ...without.slice(insertAt)];
+      if (next.every((v, idx) => v === simOrder[idx])) return;
+      simOrder.splice(0, simOrder.length, ...next);
+      moves.push({ id, beforeId });
+    };
+
+    for (const m of computeWorkspaceReconcileMoves({ currentOrder: simOrder, pinnedIds: nextPinned })) {
+      applySimMove(m.id, m.beforeId);
+    }
+
+    const firstOtherUnpinned = simOrder.find((id) => id !== target && !nextPinnedSet.has(id));
+    applySimMove(target, firstOtherUnpinned);
+    return {
+      ok: true,
+      pinnedIds: nextPinned,
+      pinned: false,
+      moves,
+    };
+  }
+
+  return {
+    ok: false,
+    error: `不支持的操作类型：${String(action)}`,
+    pinnedIds: validPinned,
+    pinned: wasPinned,
+    moves: [],
+  };
+}
+
+/**
+ * Compute minimal `insertBefore` moves to keep pinned workspaces at the top of `currentOrder`
+ * in pinned order, without disturbing the relative order of unpinned workspaces.
+ */
+export function computeWorkspaceReconcileMoves({ currentOrder = [], pinnedIds = [] }) {
+  const sim = Array.isArray(currentOrder) ? currentOrder.filter((id) => typeof id === "string" && id.trim()) : [];
+  if (sim.length <= 1) return [];
+  const simSet = new Set(sim);
+  const desiredTop = [];
+  const seen = new Set();
+  for (const rawId of Array.isArray(pinnedIds) ? pinnedIds : []) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || seen.has(id) || !simSet.has(id)) continue;
+    seen.add(id);
+    desiredTop.push(id);
+  }
+  if (desiredTop.length === 0) return [];
+
+  const moves = [];
+  for (let i = 0; i < desiredTop.length; i += 1) {
+    const id = desiredTop[i];
+    if (sim[i] === id) continue;
+    const beforeId = sim[i];
+    if (beforeId === id) continue;
+    const without = sim.filter((x) => x !== id);
+    const at = beforeId === undefined ? without.length : without.indexOf(beforeId);
+    if (at < 0) continue;
+    const next = [...without.slice(0, at), id, ...without.slice(at)];
+    sim.splice(0, sim.length, ...next);
+    moves.push({ id, beforeId });
+  }
+  return moves;
+}
+
+async function applyWorkspacePinAction({
+  workspaceRegistry,
+  targetId,
+  action = "toggle",
+  storeFile = DEFAULT_PINNED_WORKSPACES_FILE,
+}) {
+  const listFn = typeof workspaceRegistry?.list === "function" ? () => workspaceRegistry.list() : null;
+  const workspaces = listFn ? listFn() : [];
+  const currentOrder = Array.isArray(workspaces)
+    ? workspaces.map((w) => String(w?.id ?? w?.workspaceId ?? "").trim()).filter(Boolean)
+    : [];
+  const savedPinned = readPinnedWorkspaceIds(storeFile);
+
+  if (action === "reconcile") {
+    const validPinned = currentOrder.length > 0
+      ? savedPinned.filter((id) => currentOrder.includes(id))
+      : savedPinned;
+    const moves = computeWorkspaceReconcileMoves({ currentOrder, pinnedIds: validPinned });
+    if (typeof workspaceRegistry?.insertBefore === "function") {
+      for (const m of moves) {
+        await workspaceRegistry.insertBefore(m.id, m.beforeId);
+      }
+    }
+    if (validPinned.length !== savedPinned.length) {
+      writePinnedWorkspaceIds(validPinned, storeFile);
+    }
+    return { ok: true, pinnedIds: validPinned, moved: moves.length, moves };
+  }
+
+  const plan = computeWorkspacePinOperation({
+    currentOrder,
+    pinnedIds: savedPinned,
+    targetId,
+    action,
+  });
+  if (!plan.ok) {
+    return { ok: false, error: plan.error, pinnedIds: plan.pinnedIds, pinned: plan.pinned, moved: 0 };
+  }
+
+  if (typeof workspaceRegistry?.insertBefore === "function") {
+    for (const m of plan.moves) {
+      await workspaceRegistry.insertBefore(m.id, m.beforeId);
+    }
+  }
+  const persisted = writePinnedWorkspaceIds(plan.pinnedIds, storeFile);
+  const wsEntity = Array.isArray(workspaces)
+    ? workspaces.find((w) => String(w?.id ?? w?.workspaceId ?? "") === targetId)
+    : null;
+  const title = String(wsEntity?.title || "").trim() || (wsEntity?.path ? basenameOfPath(wsEntity.path) : "");
+  return {
+    ok: true,
+    pinnedIds: persisted,
+    pinned: plan.pinned,
+    moved: plan.moves.length,
+    moves: plan.moves,
+    title,
+    appliedOnHost: typeof workspaceRegistry?.insertBefore === "function",
+  };
+}
+
+function basenameOfPath(p) {
+  const s = String(p || "").replace(/[\\/]+$/, "");
+  const idx = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
+
+export async function handleWorkspacePinsRequest(
+  req,
+  res,
+  {
+    workspaceRegistry = null,
+    storeFile = DEFAULT_PINNED_WORKSPACES_FILE,
+  } = {},
+) {
+  const json = (status, body) => {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  };
+  if (!isAllowedOrigin(req)) {
+    return json(403, { ok: false, error: "拒绝跨站调用" });
+  }
+  const method = (req.method || "GET").toUpperCase();
+  if (method === "GET") {
+    const saved = readPinnedWorkspaceIds(storeFile);
+    const list = typeof workspaceRegistry?.list === "function" ? workspaceRegistry.list() : null;
+    const valid = Array.isArray(list) && list.length > 0
+      ? saved.filter((id) => list.some((w) => String(w?.id ?? w?.workspaceId ?? "") === id))
+      : saved;
+    return json(200, { ok: true, pinnedIds: valid });
+  }
+  if (method !== "POST") {
+    return json(405, { ok: false, error: "仅支持 GET / POST 请求" });
+  }
+  let rawBody = "";
+  try {
+    rawBody = await new Promise((resolveBody, rejectBody) => {
+      const chunks = [];
+      let total = 0;
+      req.on("data", (chunk) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+        total += buf.length;
+        if (total > 32 * 1024) {
+          rejectBody(new Error("请求体过大"));
+          try { req.destroy(); } catch {}
+          return;
+        }
+        chunks.push(buf);
+      });
+      req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", rejectBody);
+    });
+  } catch (err) {
+    return json(400, { ok: false, error: err instanceof Error ? err.message : "读取请求失败" });
+  }
+
+  let parsed = {};
+  try {
+    parsed = rawBody.trim() ? JSON.parse(rawBody) : {};
+  } catch {
+    return json(400, { ok: false, error: "无效的 JSON 请求体" });
+  }
+
+  const action = typeof parsed.action === "string" && parsed.action.trim() ? parsed.action.trim().toLowerCase() : "toggle";
+  const workspaceId = typeof parsed.workspaceId === "string" ? parsed.workspaceId.trim() : "";
+  if (action !== "reconcile" && !workspaceId) {
+    return json(400, { ok: false, error: "缺少 workspaceId 参数" });
+  }
+
+  try {
+    const result = await applyWorkspacePinAction({
+      workspaceRegistry,
+      targetId: workspaceId,
+      action,
+      storeFile,
+    });
+    if (!result.ok) {
+      return json(404, result);
+    }
+    writePluginLog("workspace pin updated", {
+      action,
+      workspaceId: workspaceId || "(reconcile)",
+      pinned: result.pinned,
+      moved: result.moved,
+      totalPinned: result.pinnedIds.length,
+    });
+    return json(200, result);
+  } catch (err) {
+    return json(500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 export async function handleComposerDiagRequest(
   req,
   res,
@@ -1719,7 +2037,7 @@ function hasDshConnectionGate(connection) {
   );
 }
 
-function mountFinderRoutes(scope, webServer, connection, liveMonitor) {
+function mountFinderRoutes(scope, webServer, connection, liveMonitor, getWorkspaceRegistry) {
   if (!webServer || typeof webServer.register !== "function") return false;
   if (!hasDshConnectionGate(connection)) {
     writePluginLog("webServer routes skipped: connection admission service unavailable");
@@ -1734,6 +2052,15 @@ function mountFinderRoutes(scope, webServer, connection, liveMonitor) {
     { kind: "exact", path: "/plugins/finder-reveal/mesh-inspect", handler: guardDshRouteHandler(connection, (req, res) => handleMeshInspectRequest(req, res)) },
     { kind: "exact", path: "/plugins/finder-reveal/zip", handler: guardDshRouteHandler(connection, (req, res) => void handleZipRequest(req, res)) },
     { kind: "exact", path: "/plugins/finder-reveal/diag/composer", handler: guardDshRouteHandler(connection, (req, res) => void handleComposerDiagRequest(req, res)) },
+    {
+      kind: "exact",
+      path: "/plugins/finder-reveal/workspace-pins",
+      handler: guardDshRouteHandler(connection, (req, res) =>
+        void handleWorkspacePinsRequest(req, res, {
+          workspaceRegistry: typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null,
+        }),
+      ),
+    },
     ...(liveMonitor
       ? [
           { kind: "exact", path: "/plugins/finder-reveal/live", handler: guardDshRouteHandler(connection, (req, res) => void Promise.resolve(liveMonitor.handleSnapshotRequest(req, res)).catch(() => {})) },
@@ -1828,18 +2155,19 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => () => liveMonitor.dispose());
   }
 
+  const getWorkspaceRegistry = () => safeCtxGet(ctx, "workspaceRegistry");
   let routesMounted = false;
   const directWs = safeCtxGet(ctx, "webServer");
   const directConn = safeCtxGet(ctx, "connection");
   if (directWs && directConn) {
-    routesMounted = mountFinderRoutes(ctx, directWs, directConn, liveMonitor);
+    routesMounted = mountFinderRoutes(ctx, directWs, directConn, liveMonitor, getWorkspaceRegistry);
   }
   if (!routesMounted && typeof ctx?.inject === "function") {
     ctx.inject(["webServer", "connection"], (sub) => {
       if (routesMounted) return;
       const ws = safeCtxGet(sub, "webServer");
       const conn = safeCtxGet(sub, "connection");
-      if (ws && conn) routesMounted = mountFinderRoutes(sub, ws, conn, liveMonitor);
+      if (ws && conn) routesMounted = mountFinderRoutes(sub, ws, conn, liveMonitor, () => safeCtxGet(sub, "workspaceRegistry") || getWorkspaceRegistry());
     });
   }
 
@@ -1948,6 +2276,74 @@ export function apply(ctx, config = {}) {
         ctx.effect(() => () => {
           if (typeof disposeCmd === "function") disposeCmd();
           else disposeCmd?.dispose?.();
+        });
+      }
+    } catch {}
+
+    // Register /pin command for one-click pinning of the current project workspace (Desktop + Mobile DSH Go).
+    try {
+      const disposePinCmd = commandsSvc.register({
+        name: "pin",
+        description: "一键置顶或取消置顶当前项目工作区（支持 /pin top | unpin | list）",
+        input: { hint: "[留空切换置顶 | top 移到最顶 | unpin 取消置顶 | list 查看置顶清单]" },
+        handler: async (invocation) => {
+          const registry = safeCtxGet(ctx, "workspaceRegistry");
+          if (!registry || typeof registry.list !== "function") {
+            return "当前环境暂未挂载工作区服务，无法执行项目置顶。";
+          }
+          const subCmd = String(invocation?.rawInput ?? invocation?.input ?? "").trim().toLowerCase();
+          const allWorkspaces = registry.list() || [];
+          if (subCmd === "list" || subCmd === "ls") {
+            const pinnedIds = readPinnedWorkspaceIds();
+            const items = pinnedIds
+              .map((id) => allWorkspaces.find((w) => String(w?.id ?? w?.workspaceId ?? "") === id))
+              .filter(Boolean);
+            if (items.length === 0) {
+              return "当前还没有置顶任何项目。可在左侧项目行悬停点击图钉按钮，或在项目会话中输入 `/pin` 一键置顶。";
+            }
+            const lines = items.map((w, idx) => `${idx + 1}. **${w.title || basenameOfPath(w.path)}**（\`${w.path}\`）`);
+            return `### 已置顶项目（共 ${items.length} 个）\n${lines.join("\n")}`;
+          }
+
+          const session =
+            invocation?.session ??
+            invocation?.agent?.session ??
+            (invocation?.sessionId ? ctx.get?.("sessions")?.get?.(invocation.sessionId) : null);
+          const sid = String(session?.id ?? session?.sessionId ?? invocation?.sessionId ?? "").trim();
+          const cwd = String(session?.cwd ?? invocation?.cwd ?? "").trim();
+
+          let targetWs = null;
+          if (sid) {
+            targetWs = allWorkspaces.find((w) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sid)) || null;
+          }
+          if (!targetWs && cwd) {
+            targetWs = allWorkspaces.find((w) => String(w?.path || "").trim() === cwd) || null;
+          }
+          if (!targetWs) {
+            return "未能识别当前会话所属的项目工作区，请直接在左侧项目列表悬停点击图钉按钮操作。";
+          }
+          const targetId = String(targetWs.id ?? targetWs.workspaceId ?? "");
+          const action =
+            subCmd === "top" || subCmd === "up"
+              ? "move-top"
+              : subCmd === "unpin" || subCmd === "off" || subCmd === "cancel"
+                ? "unpin"
+                : subCmd === "on" || subCmd === "pin"
+                  ? "pin"
+                  : "toggle";
+          const res = await applyWorkspacePinAction({ workspaceRegistry: registry, targetId, action });
+          if (!res.ok) return `项目置顶操作失败：${res.error || "未知错误"}`;
+          const label = res.title || targetWs.title || basenameOfPath(targetWs.path) || targetId;
+          if (action === "move-top") return `已将置顶项目 **${label}** 移到最顶（第 1 位）。`;
+          return res.pinned
+            ? `已置顶项目 **${label}**（当前已固定在左侧项目列表顶部，重启不丢）。`
+            : `已取消置顶项目 **${label}**。`;
+        },
+      });
+      if (typeof ctx.effect === "function") {
+        ctx.effect(() => () => {
+          if (typeof disposePinCmd === "function") disposePinCmd();
+          else disposePinCmd?.dispose?.();
         });
       }
     } catch {}

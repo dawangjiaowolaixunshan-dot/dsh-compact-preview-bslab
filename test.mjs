@@ -9,6 +9,8 @@ import {
   buildLiveSessionSnapshot,
   checkDshConnectionRejection,
   cleanGeneratedTitle,
+  computeWorkspacePinOperation,
+  computeWorkspaceReconcileMoves,
   extractSessionDialogSnippet,
   fallbackSummarizeTitle,
   forwardCompactCommand,
@@ -17,9 +19,12 @@ import {
   handleComposerDiagRequest,
   handleOpenRequest,
   handleViewRequest,
+  handleWorkspacePinsRequest,
   handleZipRequest,
   normalizeLocalPath,
+  readPinnedWorkspaceIds,
   resolveExistingTarget,
+  writePinnedWorkspaceIds,
 } from "./index.js";
 
 test("normalizeLocalPath handles file:// URLs, encodings, tilde, and line suffixes", () => {
@@ -829,6 +834,8 @@ test("reviveComposerBarSlot clears abdicated composer bar entry and marks slot d
   let modMap = null;
   runInNewContext(src, {
     window: { __ModuleLoader__: { load: (m) => { modMap = m; } } },
+    setTimeout,
+    clearTimeout,
   });
   const mod = modMap.factory(() => null);
   const entry = { id: "official-input-bar" };
@@ -937,6 +944,8 @@ test("readContextPercent ignores dge-quota-btn 100% badge and reads native Conte
   let modMap = null;
   runInNewContext(src, {
     window: { __ModuleLoader__: { load: (m) => { modMap = m; } } },
+    setTimeout,
+    clearTimeout,
   });
   const mod = modMap.factory(() => null);
   assert.equal(typeof mod.readContextPercent, "function");
@@ -1009,6 +1018,8 @@ test("createAutoCompactController prevents repeated /acompact loops until occupa
   let modMap = null;
   runInNewContext(src, {
     window: { __ModuleLoader__: { load: (m) => { modMap = m; } } },
+    setTimeout,
+    clearTimeout,
   });
   const mod = modMap.factory(() => null);
   const ctrl = mod.createAutoCompactController({ sweetSpot: 65, resetPct: 60, cooldownMs: 90_000 });
@@ -1044,4 +1055,206 @@ test("createAutoCompactController prevents repeated /acompact loops until occupa
     false,
   );
   assert.equal(ctrl.isLocked("s3"), true);
+});
+
+test("computeWorkspacePinOperation and reconcileMoves keep pinned workspaces on top accurately", () => {
+  const applyMoves = (order, moves) => {
+    const arr = [...order];
+    for (const m of moves) {
+      const without = arr.filter((x) => x !== m.id);
+      const at = m.beforeId === undefined ? without.length : without.indexOf(m.beforeId);
+      arr.splice(0, arr.length, ...without.slice(0, at), m.id, ...without.slice(at));
+    }
+    return arr;
+  };
+
+  // 1) 置顶 w3 -> 移至第 1 位
+  const r1 = computeWorkspacePinOperation({ currentOrder: ["w1", "w2", "w3", "w4"], pinnedIds: [], targetId: "w3", action: "toggle" });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.pinned, true);
+  assert.deepEqual(r1.pinnedIds, ["w3"]);
+  assert.deepEqual(applyMoves(["w1", "w2", "w3", "w4"], r1.moves), ["w3", "w1", "w2", "w4"]);
+
+  // 2) 再置顶 w4 -> w4 成为第 1 位，w3 紧随其后第 2 位
+  const r2 = computeWorkspacePinOperation({ currentOrder: ["w3", "w1", "w2", "w4"], pinnedIds: ["w3"], targetId: "w4", action: "toggle" });
+  assert.deepEqual(r2.pinnedIds, ["w4", "w3"]);
+  assert.deepEqual(applyMoves(["w3", "w1", "w2", "w4"], r2.moves), ["w4", "w3", "w1", "w2"]);
+
+  // 3) 把置顶第 2 位的 w3 移到最顶 -> [w3, w4, w1, w2]
+  const r3 = computeWorkspacePinOperation({ currentOrder: ["w4", "w3", "w1", "w2"], pinnedIds: ["w4", "w3"], targetId: "w3", action: "move-top" });
+  assert.deepEqual(r3.pinnedIds, ["w3", "w4"]);
+  assert.deepEqual(applyMoves(["w4", "w3", "w1", "w2"], r3.moves), ["w3", "w4", "w1", "w2"]);
+
+  // 4) 取消置顶 w3 -> 留在剩余置顶 w4 之后的非置顶第 1 位 [w4, w3, w1, w2]
+  const r4 = computeWorkspacePinOperation({ currentOrder: ["w3", "w4", "w1", "w2"], pinnedIds: ["w3", "w4"], targetId: "w3", action: "unpin" });
+  assert.equal(r4.pinned, false);
+  assert.deepEqual(r4.pinnedIds, ["w4"]);
+  assert.deepEqual(applyMoves(["w3", "w4", "w1", "w2"], r4.moves), ["w4", "w3", "w1", "w2"]);
+
+  // 5) 新建项目 wNew 被插到最前面时，reconcile 把已置顶项目拉回顶部且保持未置顶顺序
+  const recMoves = computeWorkspaceReconcileMoves({ currentOrder: ["wNew", "w4", "w3", "w1", "w2"], pinnedIds: ["w4"] });
+  assert.deepEqual(applyMoves(["wNew", "w4", "w3", "w1", "w2"], recMoves), ["w4", "wNew", "w3", "w1", "w2"]);
+});
+
+test("handleWorkspacePinsRequest persists pins, calls workspaceRegistry.insertBefore, and guards origin", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const tempDir = mkdtempSync(join(tmpdir(), "dfr-ws-pins-"));
+  const storeFile = join(tempDir, "pinned-workspaces.json");
+  try {
+    let order = ["w1", "w2", "w3"];
+    const titles = { w1: "项目一", w2: "项目二", w3: "项目三" };
+    const fakeRegistry = {
+      list: () => order.map((id) => ({ id, title: titles[id], path: `/tmp/${id}` })),
+      insertBefore: async (id, beforeId) => {
+        const without = order.filter((x) => x !== id);
+        const at = beforeId === undefined ? without.length : without.indexOf(beforeId);
+        order = [...without.slice(0, at), id, ...without.slice(at)];
+        return order;
+      },
+    };
+    const makeRes = () => {
+      let status = 0;
+      let body = "";
+      return {
+        writeHead(c) { status = c; },
+        end(s = "") { body += String(s); },
+        get status() { return status; },
+        get json() { return JSON.parse(body); },
+      };
+    };
+
+    // 跨站 403 拒绝
+    const r403 = makeRes();
+    await handleWorkspacePinsRequest({ method: "GET", headers: { origin: "https://evil.example" } }, r403, { workspaceRegistry: fakeRegistry, storeFile });
+    assert.equal(r403.status, 403);
+
+    // POST toggle 置顶 w3
+    const reqPost = Readable.from([JSON.stringify({ workspaceId: "w3", action: "toggle" })]);
+    reqPost.method = "POST";
+    reqPost.headers = { origin: "http://127.0.0.1:54256" };
+    const rPost = makeRes();
+    await handleWorkspacePinsRequest(reqPost, rPost, { workspaceRegistry: fakeRegistry, storeFile });
+    assert.equal(rPost.status, 200);
+    assert.equal(rPost.json.ok, true);
+    assert.equal(rPost.json.pinned, true);
+    assert.deepEqual(rPost.json.pinnedIds, ["w3"]);
+    assert.deepEqual(order, ["w3", "w1", "w2"]);
+    assert.deepEqual(readPinnedWorkspaceIds(storeFile), ["w3"]);
+
+    // GET 读取重启后依然持久存在
+    const rGet = makeRes();
+    await handleWorkspacePinsRequest({ method: "GET", headers: { origin: "http://127.0.0.1:54256" } }, rGet, { workspaceRegistry: fakeRegistry, storeFile });
+    assert.equal(rGet.status, 200);
+    assert.deepEqual(rGet.json.pinnedIds, ["w3"]);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("installWorkspacePinController registers native workspace context menu and marks pinned rows without mutating React children", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const src = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  let modMap = null;
+  runInNewContext(src, {
+    window: { __ModuleLoader__: { load: (m) => { modMap = m; } } },
+    setTimeout,
+    clearTimeout,
+  });
+  const mod = modMap.factory(() => null);
+
+  const makeRow = (wsId) => {
+    const attrs = new Map([["data-row-key", `workspace:${wsId}`]]);
+    return {
+      children: [],
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      hasAttribute: (k) => attrs.has(k),
+      removeAttribute: (k) => attrs.delete(k),
+      getBoundingClientRect: () => ({ left: 8, right: 240, top: 60, height: 32, width: 232 }),
+    };
+  };
+  const row1 = makeRow("w1");
+  const row2 = makeRow("w2");
+  const row3 = makeRow("w3");
+
+  const bodyChildren = [];
+  const fakeDoc = {
+    body: { appendChild: (el) => bodyChildren.push(el) },
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      style: {},
+      setAttribute() {},
+      addEventListener() {},
+      remove() {},
+    }),
+    getElementById: () => null,
+    querySelectorAll: () => [row1, row2, row3],
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const fakeWin = {
+    location: { origin: "http://127.0.0.1:54256" },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+  };
+
+  let registeredMenu = null;
+  const fakeCtx = {
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          items: [
+            { workspaceId: "w1", title: "项目一", path: "/tmp/w1" },
+            { workspaceId: "w2", title: "项目二", path: "/tmp/w2" },
+            { workspaceId: "w3", title: "项目三", path: "/tmp/w3" },
+          ],
+        }),
+        subscribe: () => () => {},
+      },
+      insertBefore: async () => {},
+    },
+    contextMenus: {
+      register: (def) => {
+        registeredMenu = def;
+        return () => {};
+      },
+    },
+  };
+
+  const fakeFetch = async (_url, init) => {
+    if (!init || init.method === "GET") {
+      return { ok: true, status: 200, json: async () => ({ ok: true, pinnedIds: ["w1", "w2"] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, pinnedIds: ["w1", "w2"], pinned: true, appliedOnHost: true }) };
+  };
+
+  const ctrl = mod.installWorkspacePinController(fakeCtx, {
+    document: fakeDoc,
+    window: fakeWin,
+    fetch: fakeFetch,
+    showToast: () => {},
+    apiOrigin: "http://127.0.0.1:54256",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(bodyChildren.length, 1, "should mount single floating pin button on document.body");
+  assert.equal(row1.getAttribute("data-dfr-ws-pinned"), "1");
+  assert.equal(row1.hasAttribute("data-dfr-ws-pinned-last"), false);
+  assert.equal(row2.getAttribute("data-dfr-ws-pinned"), "1");
+  assert.equal(row2.getAttribute("data-dfr-ws-pinned-last"), "1");
+  assert.equal(row3.hasAttribute("data-dfr-ws-pinned"), false);
+  assert.equal(row1.children.length, 0, "must never inject child DOM nodes inside React-managed workspace rows");
+
+  assert.ok(registeredMenu && registeredMenu.target === "workspace");
+  const w3Items = registeredMenu.resolve({ workspaceId: "w3", displayTitle: "项目三" });
+  assert.deepEqual(Array.from(w3Items, (i) => i.label), ["置顶项目"]);
+  const w1Items = registeredMenu.resolve({ workspaceId: "w1", displayTitle: "项目一" });
+  assert.deepEqual(Array.from(w1Items, (i) => i.label), ["取消置顶"]);
+  const w2Items = registeredMenu.resolve({ workspaceId: "w2", displayTitle: "项目二" });
+  assert.deepEqual(Array.from(w2Items, (i) => i.label), ["移到最顶", "取消置顶"]);
+
+  ctrl.dispose();
 });
