@@ -929,3 +929,119 @@ test("HTTP routes enforce DSH connection admission (requestRejection / admit) an
 
   for (const d of disposers) d();
 });
+
+test("readContextPercent ignores dge-quota-btn 100% badge and reads native ContextMeter accurately", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const src = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  let modMap = null;
+  runInNewContext(src, {
+    window: { __ModuleLoader__: { load: (m) => { modMap = m; } } },
+  });
+  const mod = modMap.factory(() => null);
+  assert.equal(typeof mod.readContextPercent, "function");
+
+  const makeEl = ({ tag = "button", className = "", id = "", attrs = {}, text = "", top = 860, width = 48, parent = null } = {}) => ({
+    tagName: tag.toUpperCase(),
+    className,
+    id,
+    textContent: text,
+    parentElement: parent,
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    getBoundingClientRect: () => ({ top, width, height: 22 }),
+  });
+
+  const quotaBtn = makeEl({
+    className: "dge-quota-btn",
+    attrs: {
+      "data-dge-quota-badge": "1",
+      "data-metric-kind": "quota",
+      "aria-label": "Google · 外环 5小时池 100% · 内环 周总额度 25%｜点击查看各模型池详情",
+    },
+    text: "100%",
+  });
+  const quotaSpan = makeEl({ tag: "span", text: "100%", parent: quotaBtn });
+  const nativeZhMeter = makeEl({
+    className: "X0HXfW_trigger",
+    attrs: { "aria-haspopup": "dialog", "aria-label": "上下文已用 24%" },
+    text: "24%",
+  });
+  const nativeEnMeter = makeEl({
+    className: "X0HXfW_trigger",
+    attrs: { "aria-haspopup": "dialog", "aria-label": "37% of context used" },
+    text: "37%",
+  });
+
+  const fakeWin = { innerHeight: 900 };
+
+  // 场景 1：quota 100% 排在原生 ContextMeter 之前，必须精准读到 24 而非 100
+  const docWithBoth = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('aria-haspopup="dialog"')) return [quotaBtn, nativeZhMeter];
+      return [quotaBtn, quotaSpan, nativeZhMeter];
+    },
+  };
+  assert.equal(mod.readContextPercent(docWithBoth, fakeWin), 24);
+
+  // 场景 2：空会话尚未出现原生 ContextMeter，仅有 quota 100%，必须返回 null 而非 100
+  const docQuotaOnly = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('aria-haspopup="dialog"')) return [];
+      return [quotaBtn, quotaSpan];
+    },
+  };
+  assert.equal(mod.readContextPercent(docQuotaOnly, fakeWin), null);
+
+  // 场景 3：英文界面原生 ContextMeter 同样精准识别
+  const docEn = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('aria-haspopup="dialog"')) return [nativeEnMeter];
+      return [nativeEnMeter];
+    },
+  };
+  assert.equal(mod.readContextPercent(docEn, fakeWin), 37);
+});
+
+test("createAutoCompactController prevents repeated /acompact loops until occupancy drops", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const src = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  let modMap = null;
+  runInNewContext(src, {
+    window: { __ModuleLoader__: { load: (m) => { modMap = m; } } },
+  });
+  const mod = modMap.factory(() => null);
+  const ctrl = mod.createAutoCompactController({ sweetSpot: 65, resetPct: 60, cooldownMs: 90_000 });
+
+  // 首次达到 68% 触发一次
+  assert.equal(
+    ctrl.evaluate({ sessionId: "s1", pct: 68, autoEnabled: true, backendManaged: false, busy: false, now: 100_000 }),
+    true,
+  );
+  // 即使过了 10 分钟，由于 /acompact 后未发新消息 pct 仍停在 68%，绝不死循环重复触发
+  assert.equal(
+    ctrl.evaluate({ sessionId: "s1", pct: 68, autoEnabled: true, backendManaged: false, busy: false, now: 700_000 }),
+    false,
+  );
+  // 切到另一会话 s2 若确实达到 70% 且已过冷却可独立触发
+  assert.equal(
+    ctrl.evaluate({ sessionId: "s2", pct: 70, autoEnabled: true, backendManaged: false, busy: false, now: 800_000 }),
+    true,
+  );
+  // s1 收到新轮次上下文回落至 18% 后自动解锁，后续再次涨到 66% 才允许再次触发
+  assert.equal(
+    ctrl.evaluate({ sessionId: "s1", pct: 18, autoEnabled: true, backendManaged: false, busy: false, now: 850_000 }),
+    false,
+  );
+  assert.equal(ctrl.isLocked("s1"), false);
+  assert.equal(
+    ctrl.evaluate({ sessionId: "s1", pct: 66, autoEnabled: true, backendManaged: false, busy: false, now: 950_000 }),
+    true,
+  );
+  // 刷新页面后末尾已有 Session Compacted 时，直接锁定不重复压缩
+  assert.equal(
+    ctrl.evaluate({ sessionId: "s3", pct: 72, autoEnabled: true, backendManaged: false, busy: false, tailAlreadyCompacted: true, now: 1_200_000 }),
+    false,
+  );
+  assert.equal(ctrl.isLocked("s3"), true);
+});

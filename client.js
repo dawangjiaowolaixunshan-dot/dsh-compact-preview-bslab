@@ -1016,21 +1016,139 @@ table[data-dfr-table="1"] code {
       return true;
     }
 
-    /** Detect current context usage percentage from DSH's bottom status strip. */
-    function readContextPercent() {
-      const nodes = document.querySelectorAll("span, div, button");
-      for (const el of nodes) {
-        if (el.children.length > 1) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.top < window.innerHeight - 90 || rect.width === 0) continue;
-        const txt = (el.textContent || "").trim();
-        const m = /^(\d{1,3})%$/.exec(txt);
-        if (m) {
-          const v = Number.parseInt(m[1], 10);
-          if (v >= 0 && v <= 100) return v;
-        }
+    const CONTEXT_ARIA_RE = /(?:上下文|context|コンテキスト|contexto|contexte|kontext|контекст)/i;
+    const QUOTA_LABEL_RE = /(?:额度|余量|quota|5小时|周总|剩余|credit)/i;
+
+    function parseBoundedPercent(raw) {
+      if (typeof raw !== "string") return null;
+      const m = /(\d{1,3})%/.exec(raw.trim());
+      if (!m) return null;
+      const v = Number.parseInt(m[1], 10);
+      return v >= 0 && v <= 100 ? v : null;
+    }
+
+    function isNonContextBadgeElement(el) {
+      let cur = el;
+      let depth = 0;
+      while (cur && depth < 8) {
+        const id = typeof cur.id === "string" ? cur.id : "";
+        if (id === DOCK_ID) return true;
+        const cls = typeof cur.className === "string" ? cur.className : "";
+        if (/(?:^|\s)(?:dge-quota-btn|dge-quota-pop|dfr-dock|dfr-pill)(?:\s|$)/.test(cls)) return true;
+        if (cur.getAttribute?.("data-dge-quota-badge") === "1") return true;
+        if (cur.getAttribute?.("data-metric-kind") === "quota") return true;
+        cur = cur.parentElement || null;
+        depth += 1;
       }
+      return false;
+    }
+
+    function isInBottomStatusZone(el, win) {
+      if (!el || typeof el.getBoundingClientRect !== "function") return true;
+      const rect = el.getBoundingClientRect();
+      if (!rect || rect.width === 0) return false;
+      const vh = typeof win?.innerHeight === "number" && win.innerHeight > 0 ? win.innerHeight : 0;
+      if (vh > 0 && rect.top < vh - 160) return false;
+      return true;
+    }
+
+    /**
+     * Detect current context usage percentage ONLY from DSH's native ContextMeter button.
+     * Never scans arbitrary bottom `%` nodes, so companion quota badges (e.g. `.dge-quota-btn`
+     * showing `100%` remaining 5h quota) can never be misread as 100% context occupancy.
+     */
+    function readContextPercent(rootDoc = document, win = window) {
+      if (!rootDoc || typeof rootDoc.querySelectorAll !== "function") return null;
+
+      // Pass 1: Authoritative native ContextMeter button (`aria-haspopup="dialog"` + context aria-label)
+      const dialogButtons = rootDoc.querySelectorAll('button[aria-haspopup="dialog"]');
+      for (const btn of dialogButtons) {
+        if (isNonContextBadgeElement(btn) || !isInBottomStatusZone(btn, win)) continue;
+        const aria = (btn.getAttribute?.("aria-label") || "").trim();
+        if (!aria || QUOTA_LABEL_RE.test(aria) || !CONTEXT_ARIA_RE.test(aria)) continue;
+        const fromAria = parseBoundedPercent(aria);
+        if (fromAria !== null) return fromAria;
+        const exactText = parseBoundedPercent((btn.textContent || "").trim());
+        if (exactText !== null) return exactText;
+      }
+
+      // Pass 2: Safe fallback if DSH changes `aria-haspopup`, still strictly requiring context semantics
+      const labeledNodes = rootDoc.querySelectorAll("button[aria-label], span[aria-label], div[aria-label]");
+      for (const el of labeledNodes) {
+        if (isNonContextBadgeElement(el) || !isInBottomStatusZone(el, win)) continue;
+        const aria = (el.getAttribute?.("aria-label") || "").trim();
+        if (!aria || QUOTA_LABEL_RE.test(aria) || !CONTEXT_ARIA_RE.test(aria)) continue;
+        const fromAria = parseBoundedPercent(aria);
+        if (fromAria !== null) return fromAria;
+      }
+
       return null;
+    }
+
+    /**
+     * Per-session auto-compact gate: prevents repeating `/acompact` in a loop while
+     * DSH's ContextMeter still displays the pre-compaction percentage before the next turn.
+     */
+    function createAutoCompactController(options = {}) {
+      const sweetSpot = typeof options.sweetSpot === "number" ? options.sweetSpot : 65;
+      const resetPct = typeof options.resetPct === "number" ? options.resetPct : Math.max(0, sweetSpot - 5);
+      const cooldownMs = typeof options.cooldownMs === "number" ? options.cooldownMs : 90_000;
+      const lockedSessions = new Set();
+      let lastTriggerAt = 0;
+
+      const normalizeSid = (sid) => (typeof sid === "string" && sid.trim() ? sid.trim() : "__default__");
+
+      return {
+        markCompacted(sessionId, now = Date.now()) {
+          lockedSessions.add(normalizeSid(sessionId));
+          lastTriggerAt = now;
+        },
+        unlock(sessionId) {
+          lockedSessions.delete(normalizeSid(sessionId));
+        },
+        isLocked(sessionId) {
+          return lockedSessions.has(normalizeSid(sessionId));
+        },
+        evaluate({ sessionId, pct, autoEnabled, backendManaged, busy, tailAlreadyCompacted = false, now = Date.now() }) {
+          const key = normalizeSid(sessionId);
+          if (pct === null || pct === undefined || !Number.isFinite(pct)) return false;
+          if (pct <= resetPct) {
+            lockedSessions.delete(key);
+            return false;
+          }
+          if (tailAlreadyCompacted) {
+            lockedSessions.add(key);
+            return false;
+          }
+          if (backendManaged || !autoEnabled || busy) return false;
+          if (pct < sweetSpot) return false;
+          if (lockedSessions.has(key)) return false;
+          if (lastTriggerAt > 0 && now - lastTriggerAt <= cooldownMs) return false;
+          lockedSessions.add(key);
+          lastTriggerAt = now;
+          return true;
+        },
+      };
+    }
+
+    function isConversationTailAlreadyCompacted(rootDoc = document) {
+      try {
+        const scrollEl = rootDoc?.querySelector?.("[data-conversation-scroll]");
+        if (!scrollEl) return false;
+        const tailText = (scrollEl.textContent || "").trim().slice(-2400);
+        if (!tailText) return false;
+        // Check whether the trailing output is already a freshly completed Session Compacted card/block
+        const lastCompactIdx = Math.max(
+          tailText.lastIndexOf("Session Compacted"),
+          tailText.lastIndexOf("上下文已压缩"),
+          tailText.lastIndexOf("</compacted-summary>"),
+        );
+        if (lastCompactIdx < 0) return false;
+        const afterTail = tailText.slice(lastCompactIdx);
+        return afterTail.length <= 1800 && (afterTail.includes("</compacted-summary>") || afterTail.includes("clean context"));
+      } catch {
+        return false;
+      }
     }
 
     function isConversationBusy() {
@@ -1631,7 +1749,14 @@ table[data-dfr-table="1"] code {
         const WARN_COMPACT_THRESHOLD = 55;
         const [pct, setPct] = useState(null);
         const [backendManaged, setBackendManaged] = useState(() => Boolean(window.__dshAgyLinkAutoCompactManaged));
-        const lastAutoRef = useRef(0);
+        const autoCtrlRef = useRef(null);
+        if (!autoCtrlRef.current) {
+          autoCtrlRef.current = createAutoCompactController({
+            sweetSpot: AUTO_COMPACT_SWEET_SPOT,
+            resetPct: AUTO_COMPACT_SWEET_SPOT - 5,
+            cooldownMs: 90_000,
+          });
+        }
         const autoRef = useRef(autoCompact);
         autoRef.current = autoCompact;
 
@@ -1641,13 +1766,22 @@ table[data-dfr-table="1"] code {
             const isBackendManaged = Boolean(window.__dshAgyLinkAutoCompactManaged);
             setPct(nextPct);
             setBackendManaged(isBackendManaged);
-            if (!isBackendManaged && nextPct !== null && nextPct >= AUTO_COMPACT_SWEET_SPOT && autoRef.current && !isConversationBusy()) {
-              const now = Date.now();
-              if (now - lastAutoRef.current > 90_000) {
-                lastAutoRef.current = now;
-                if (sendToComposer("/acompact", { autoSubmit: true })) {
-                  showToast(`上下文已达 ${nextPct}%（甜点区阈值 ${AUTO_COMPACT_SWEET_SPOT}%），已自动触发 /acompact 压缩`);
-                }
+            const curSid = detectCurrentPageSessionId() || latestDockSessionId || "__default__";
+            const shouldFire = autoCtrlRef.current.evaluate({
+              sessionId: curSid,
+              pct: nextPct,
+              autoEnabled: autoRef.current,
+              backendManaged: isBackendManaged,
+              busy: isConversationBusy(),
+              tailAlreadyCompacted: nextPct !== null && nextPct >= AUTO_COMPACT_SWEET_SPOT
+                ? isConversationTailAlreadyCompacted(document)
+                : false,
+            });
+            if (shouldFire) {
+              if (sendToComposer("/acompact", { autoSubmit: true })) {
+                showToast(`上下文已达 ${nextPct}%（甜点区阈值 ${AUTO_COMPACT_SWEET_SPOT}%），已自动触发 /acompact 压缩`);
+              } else {
+                autoCtrlRef.current.unlock(curSid);
               }
             }
           };
@@ -1661,7 +1795,9 @@ table[data-dfr-table="1"] code {
             showToast("当前正在回复中，稍等片刻再压缩");
             return;
           }
+          const curSid = detectCurrentPageSessionId() || latestDockSessionId || "__default__";
           if (sendToComposer("/acompact", { autoSubmit: true })) {
+            autoCtrlRef.current?.markCompacted(curSid);
             showToast("已发送 /acompact 压缩上下文");
           }
         };
@@ -3506,6 +3642,8 @@ table[data-dfr-table="1"] code {
     exports.inspectComposerHealth = inspectComposerHealth;
     exports.installComposerSlotGuard = installComposerSlotGuard;
     exports.reviveComposerBarSlot = reviveComposerBarSlot;
+    exports.readContextPercent = readContextPercent;
+    exports.createAutoCompactController = createAutoCompactController;
     return module.exports;
   },
 });
