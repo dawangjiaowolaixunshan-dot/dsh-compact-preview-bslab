@@ -1706,7 +1706,27 @@ table[data-dfr-table="1"] code {
       return wrap;
     }
 
+    function hideDshBriefBlocks() {
+      try {
+        document.querySelectorAll("dsh-brief").forEach((el) => {
+          if (el instanceof HTMLElement && el.style.display !== "none") {
+            el.style.display = "none";
+          }
+        });
+        document.querySelectorAll("p, pre, code").forEach((el) => {
+          if (!(el instanceof HTMLElement) || el.dataset.dshBriefChecked === "1") return;
+          const txt = (el.textContent || "").trim();
+          if (!txt) return;
+          if (/^(?:<!--\s*dsh-brief\b[\s\S]*-->|<dsh-brief\b[\s\S]*<\/dsh-brief>)$/i.test(txt)) {
+            el.style.display = "none";
+            el.dataset.dshBriefChecked = "1";
+          }
+        });
+      } catch {}
+    }
+
     function enhanceMarkdownTables() {
+      hideDshBriefBlocks();
       const tables = document.querySelectorAll("table");
       for (const table of tables) {
         if (table.closest(`#${MODAL_ID}`)) continue;
