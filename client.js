@@ -19,6 +19,7 @@ window.__ModuleLoader__.load({
     const AUTO_COMPACT_KEY = "dfr_auto_compact_v1";
     const COLLAPSED_KEY = "dfr_dock_collapsed_v1";
     const WS_PIN_CACHE_KEY = "dfr_pinned_workspaces_cache_v1";
+    const AUTO_PIN_CACHE_KEY = "dfr_auto_pin_sessions_cache_v1";
 
     const WEB_EXT_RE = /\.(?:html?|xhtml|svg)$/i;
     const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|mkv)$/i;
@@ -833,6 +834,65 @@ table[data-dfr-table="1"] code {
 #${WS_PIN_FAB_ID}[data-busy="1"] {
   opacity: 0.55;
   pointer-events: none;
+}
+[data-row-key^="session:"][data-dfr-autopin] {
+  position: relative;
+  background-color: color-mix(in srgb, #f59e0b 9%, transparent);
+  box-shadow: inset 2.5px 0 0 #f59e0b;
+}
+[data-row-key^="session:"][data-dfr-autopin="approval"],
+[data-row-key^="session:"][data-dfr-autopin="error"] {
+  background-color: color-mix(in srgb, #ef4444 10%, transparent);
+  box-shadow: inset 2.5px 0 0 #ef4444;
+}
+[data-row-key^="session:"][data-dfr-autopin="question"] {
+  background-color: color-mix(in srgb, #3b82f6 9%, transparent);
+  box-shadow: inset 2.5px 0 0 #3b82f6;
+}
+[data-row-key^="session:"][data-dfr-autopin]::after {
+  content: attr(data-dfr-autopin-label);
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 18%, var(--dsw-specific-sidebar-fill, #ffffff));
+  border: 1px solid color-mix(in srgb, #f59e0b 40%, transparent);
+  transition: opacity 0.12s ease;
+  z-index: 2;
+}
+[data-row-key^="session:"][data-dfr-autopin="approval"]::after,
+[data-row-key^="session:"][data-dfr-autopin="error"]::after {
+  color: #dc2626;
+  background: color-mix(in srgb, #ef4444 16%, var(--dsw-specific-sidebar-fill, #ffffff));
+  border-color: color-mix(in srgb, #ef4444 42%, transparent);
+}
+[data-row-key^="session:"][data-dfr-autopin="question"]::after {
+  color: #2563eb;
+  background: color-mix(in srgb, #3b82f6 16%, var(--dsw-specific-sidebar-fill, #ffffff));
+  border-color: color-mix(in srgb, #3b82f6 40%, transparent);
+}
+[data-row-key^="session:"][data-dfr-autopin]:hover::after {
+  opacity: 0;
+}
+@media (prefers-color-scheme: dark) {
+  [data-row-key^="session:"][data-dfr-autopin]::after {
+    color: #fbbf24;
+  }
+  [data-row-key^="session:"][data-dfr-autopin="approval"]::after,
+  [data-row-key^="session:"][data-dfr-autopin="error"]::after {
+    color: #f87171;
+  }
+  [data-row-key^="session:"][data-dfr-autopin="question"]::after {
+    color: #60a5fa;
+  }
 }
 `;
 
@@ -3870,6 +3930,167 @@ table[data-dfr-table="1"] code {
       };
     }
 
+    function installSessionAutoPinBadgeController(ctx, options = {}) {
+      const rootDoc = options.document || document;
+      const win = options.window || window;
+      const fetchImpl = options.fetch || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+      const apiBase = options.apiOrigin || getApiOrigin();
+      const pollIntervalMs = Number(options.pollIntervalMs || 5000);
+
+      const REASON_LABELS = {
+        turn_end: "待回",
+        approval: "审批",
+        question: "待选",
+        error: "异常",
+      };
+
+      let itemsMap = {};
+      try {
+        const cached = JSON.parse(win?.localStorage?.getItem?.(AUTO_PIN_CACHE_KEY) || "{}");
+        if (cached && typeof cached === "object" && !Array.isArray(cached)) itemsMap = cached;
+      } catch {}
+
+      let disposed = false;
+      let syncDomTimer = null;
+      let fetchTimer = null;
+      let pollTimer = null;
+      let inFlight = false;
+      const cleanups = [];
+
+      const saveCache = (nextMap) => {
+        try {
+          win?.localStorage?.setItem?.(AUTO_PIN_CACHE_KEY, JSON.stringify(nextMap));
+        } catch {}
+      };
+
+      const syncSessionRowAttributes = () => {
+        if (!rootDoc || typeof rootDoc.querySelectorAll !== "function") return;
+        const rows = rootDoc.querySelectorAll('[data-row-key^="session:"]');
+        for (const row of rows) {
+          const key = row.getAttribute?.("data-row-key") || "";
+          const sid = key.startsWith("session:") ? key.slice("session:".length).trim() : "";
+          const meta = sid && itemsMap[sid] ? itemsMap[sid] : null;
+          if (meta) {
+            const reason = String(meta.reason || "turn_end");
+            const label = REASON_LABELS[reason] || "待回";
+            if (row.getAttribute?.("data-dfr-autopin") !== reason) {
+              row.setAttribute?.("data-dfr-autopin", reason);
+            }
+            if (row.getAttribute?.("data-dfr-autopin-label") !== label) {
+              row.setAttribute?.("data-dfr-autopin-label", label);
+            }
+          } else {
+            if (row.hasAttribute?.("data-dfr-autopin")) {
+              row.removeAttribute?.("data-dfr-autopin");
+            }
+            if (row.hasAttribute?.("data-dfr-autopin-label")) {
+              row.removeAttribute?.("data-dfr-autopin-label");
+            }
+          }
+        }
+      };
+
+      const scheduleSyncDom = () => {
+        if (syncDomTimer) clearTimeout(syncDomTimer);
+        syncDomTimer = setTimeout(() => {
+          syncDomTimer = null;
+          if (!disposed) syncSessionRowAttributes();
+        }, 50);
+      };
+
+      const applyItems = (nextItems) => {
+        const clean = {};
+        if (nextItems && typeof nextItems === "object" && !Array.isArray(nextItems)) {
+          for (const [sid, meta] of Object.entries(nextItems)) {
+            const id = String(sid || "").trim();
+            if (!id || !meta || typeof meta !== "object") continue;
+            clean[id] = {
+              autoPinned: Boolean(meta.autoPinned),
+              reason: String(meta.reason || "turn_end"),
+            };
+          }
+        }
+        itemsMap = clean;
+        saveCache(clean);
+        syncSessionRowAttributes();
+      };
+
+      const refreshFromHost = async () => {
+        if (disposed || inFlight || !fetchImpl) return;
+        inFlight = true;
+        try {
+          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/auto-pins`, { method: "GET" });
+          const data = await resp.json().catch(() => ({}));
+          if (!disposed && resp.ok && data?.ok) {
+            applyItems(data.items || {});
+          }
+        } catch {} finally {
+          inFlight = false;
+        }
+      };
+
+      const scheduleRefresh = (delayMs = 80) => {
+        if (disposed) return;
+        if (fetchTimer) clearTimeout(fetchTimer);
+        fetchTimer = setTimeout(() => {
+          fetchTimer = null;
+          void refreshFromHost();
+        }, delayMs);
+      };
+
+      // 订阅官方 workspaces.list 变更：每次后端 pinSession / unpinSession 推送即毫秒级同步角标
+      const attachWorkspaces = (ws) => {
+        if (!ws || typeof ws.list?.subscribe !== "function") return;
+        const unsub = ws.list.subscribe(() => scheduleRefresh(80));
+        if (typeof unsub === "function") cleanups.push(unsub);
+      };
+      const directWs = ctx?.workspaces ?? ctx?.get?.("workspaces");
+      if (directWs) {
+        attachWorkspaces(directWs);
+      } else if (typeof ctx?.inject === "function") {
+        try {
+          ctx.inject(["workspaces"], (sub) => {
+            attachWorkspaces(sub?.workspaces ?? sub?.get?.("workspaces"));
+          });
+        } catch {}
+      }
+
+      const onFocusOrVisible = () => {
+        if (rootDoc?.visibilityState === "hidden") return;
+        scheduleRefresh(60);
+      };
+      win?.addEventListener?.("focus", onFocusOrVisible);
+      rootDoc?.addEventListener?.("visibilitychange", onFocusOrVisible);
+
+      if (pollIntervalMs > 0) {
+        pollTimer = setInterval(() => {
+          if (disposed || rootDoc?.visibilityState === "hidden") return;
+          void refreshFromHost();
+        }, pollIntervalMs);
+      }
+
+      syncSessionRowAttributes();
+      void refreshFromHost();
+
+      return {
+        syncDom: syncSessionRowAttributes,
+        scheduleSyncDom,
+        refresh: refreshFromHost,
+        getItems: () => ({ ...itemsMap }),
+        dispose: () => {
+          disposed = true;
+          if (syncDomTimer) clearTimeout(syncDomTimer);
+          if (fetchTimer) clearTimeout(fetchTimer);
+          if (pollTimer) clearInterval(pollTimer);
+          win?.removeEventListener?.("focus", onFocusOrVisible);
+          rootDoc?.removeEventListener?.("visibilitychange", onFocusOrVisible);
+          for (const fn of cleanups) {
+            try { fn(); } catch {}
+          }
+        },
+      };
+    }
+
     function apply(ctx) {
       if (typeof document === "undefined") return;
       const install = () => {
@@ -3943,6 +4164,14 @@ table[data-dfr-table="1"] code {
           workspacePinCtrl = installWorkspacePinController(ctx);
         } catch (err) {
           console.warn("[dsh-finder-reveal] failed to install workspace pin controller:", err);
+        }
+
+        // Install auto-pin-on-reply subtle badge controller (marks pending reply / approval sessions without mutating React DOM).
+        let sessionAutoPinCtrl = null;
+        try {
+          sessionAutoPinCtrl = installSessionAutoPinBadgeController(ctx);
+        } catch (err) {
+          console.warn("[dsh-finder-reveal] failed to install session auto-pin badge controller:", err);
         }
 
         const onContextMenu = (e) => {
@@ -4118,7 +4347,10 @@ table[data-dfr-table="1"] code {
               }
               if (needTables) scheduleEnhanceTables();
               if (needHeal) scheduleHealSurface();
-              if (needWsPins) workspacePinCtrl?.scheduleSyncDom?.();
+              if (needWsPins) {
+                workspacePinCtrl?.scheduleSyncDom?.();
+                sessionAutoPinCtrl?.scheduleSyncDom?.();
+              }
             })
           : null;
         if (tableObserver && document.body) {
@@ -4164,6 +4396,9 @@ table[data-dfr-table="1"] code {
           try {
             workspacePinCtrl?.dispose?.();
           } catch {}
+          try {
+            sessionAutoPinCtrl?.dispose?.();
+          } catch {}
           document.removeEventListener("click", onClick, true);
           document.removeEventListener("contextmenu", onContextMenu, true);
           document.removeEventListener("pointerdown", onPointerDown, true);
@@ -4200,6 +4435,7 @@ table[data-dfr-table="1"] code {
     exports.readContextPercent = readContextPercent;
     exports.createAutoCompactController = createAutoCompactController;
     exports.installWorkspacePinController = installWorkspacePinController;
+    exports.installSessionAutoPinBadgeController = installSessionAutoPinBadgeController;
     return module.exports;
   },
 });

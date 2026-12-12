@@ -1949,6 +1949,423 @@ export async function handleWorkspacePinsRequest(
   }
 }
 
+const DEFAULT_AUTO_PINNED_SESSIONS_FILE = join(homedir(), ".dsh", "storages", "auto-pinned-sessions.json");
+const QUESTION_TOOL_RE = /^(?:ask_user_question|ask_question|request_user_input|exit_plan_mode|user_question)$/i;
+const CANCELLED_TURN_REASONS = new Set(["cancelled", "canceled", "aborted", "interrupted", "user_cancelled", "user_aborted"]);
+
+export function readAutoPinnedSessionsState(storeFile = DEFAULT_AUTO_PINNED_SESSIONS_FILE, defaultEnabled = true) {
+  try {
+    if (!existsSync(storeFile)) {
+      return { enabled: Boolean(defaultEnabled), entries: {} };
+    }
+    const raw = JSON.parse(readFileSync(storeFile, "utf8"));
+    const enabled = typeof raw?.enabled === "boolean" ? raw.enabled : Boolean(defaultEnabled);
+    const entries = {};
+    if (raw?.entries && typeof raw.entries === "object" && !Array.isArray(raw.entries)) {
+      for (const [sid, meta] of Object.entries(raw.entries)) {
+        const cleanSid = String(sid || "").trim();
+        if (!cleanSid || !meta || typeof meta !== "object") continue;
+        entries[cleanSid] = {
+          autoPinned: Boolean(meta.autoPinned),
+          reason: String(meta.reason || "turn_end"),
+          pinnedAt: String(meta.pinnedAt || ""),
+          updatedAt: String(meta.updatedAt || meta.pinnedAt || ""),
+        };
+      }
+    }
+    return { enabled, entries };
+  } catch {
+    return { enabled: Boolean(defaultEnabled), entries: {} };
+  }
+}
+
+export function writeAutoPinnedSessionsState(state, storeFile = DEFAULT_AUTO_PINNED_SESSIONS_FILE) {
+  const cleanEntries = {};
+  for (const [sid, meta] of Object.entries(state?.entries || {})) {
+    const cleanSid = String(sid || "").trim();
+    if (!cleanSid || !meta || typeof meta !== "object") continue;
+    cleanEntries[cleanSid] = {
+      autoPinned: Boolean(meta.autoPinned),
+      reason: String(meta.reason || "turn_end"),
+      pinnedAt: String(meta.pinnedAt || ""),
+      updatedAt: String(meta.updatedAt || new Date().toISOString()),
+    };
+  }
+  const payload = {
+    version: 1,
+    enabled: state?.enabled !== false,
+    entries: cleanEntries,
+    updatedAt: new Date().toISOString(),
+  };
+  mkdirSync(dirname(storeFile), { recursive: true });
+  const tmpFile = `${storeFile}.tmp.${process.pid}.${Date.now()}`;
+  writeFileSync(tmpFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  renameSync(tmpFile, storeFile);
+  return { enabled: payload.enabled, entries: cleanEntries };
+}
+
+function readRegistryIdSet(registry, propName) {
+  try {
+    const raw = registry?.[propName];
+    if (!raw) return new Set();
+    if (raw instanceof Set) return new Set([...raw].map((x) => String(x || "").trim()).filter(Boolean));
+    if (Array.isArray(raw)) return new Set(raw.map((x) => String(x || "").trim()).filter(Boolean));
+    if (typeof raw[Symbol.iterator] === "function") {
+      return new Set([...raw].map((x) => String(x || "").trim()).filter(Boolean));
+    }
+  } catch {}
+  return new Set();
+}
+
+function isSessionEligibleForAutoPin(registry, sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!sid || sid.startsWith("dsh-title-")) return false;
+  if (!registry) return false;
+  const archived = readRegistryIdSet(registry, "archivedSessionIds");
+  if (archived.has(sid)) return false;
+  try {
+    const list = typeof registry.list === "function" ? registry.list() : null;
+    if (Array.isArray(list) && list.length > 0) {
+      const knownInWorkspace = list.some((w) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sid));
+      if (!knownInWorkspace) return false;
+    }
+  } catch {}
+  return true;
+}
+
+/**
+ * 会话待回自动置顶控制器：
+ * - AI 回完（turn/end）或卡审批/提问卡时，调用官方 workspaceRegistry.pinSession 将对话顶到最上方；
+ * - 用户发送回复（user/message / turn/start）后，立刻调用 unpinSession 自动撤销置顶并退回原位；
+ * - 严格区分用户手动置顶（autoPinned=false）与提醒自动置顶（autoPinned=true），绝不误撤手动置顶。
+ */
+export function createSessionAutoPinController({
+  getWorkspaceRegistry,
+  storeFile = DEFAULT_AUTO_PINNED_SESSIONS_FILE,
+  defaultEnabled = true,
+  onChange = null,
+} = {}) {
+  let state = readAutoPinnedSessionsState(storeFile, defaultEnabled);
+  let queue = Promise.resolve();
+
+  const enqueue = (fn) => {
+    const task = queue.then(fn, fn);
+    queue = task.catch(() => {});
+    return task;
+  };
+
+  const persistAndNotify = () => {
+    try {
+      state = writeAutoPinnedSessionsState(state, storeFile);
+    } catch {}
+    if (typeof onChange === "function") {
+      try {
+        onChange(getSnapshot());
+      } catch {}
+    }
+  };
+
+  const reconcileWithRegistry = () => {
+    const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
+    if (!registry) return false;
+    const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
+    const archivedNow = readRegistryIdSet(registry, "archivedSessionIds");
+    let changed = false;
+    for (const [sid, meta] of Object.entries(state.entries)) {
+      if (archivedNow.has(sid)) {
+        delete state.entries[sid];
+        changed = true;
+        continue;
+      }
+      // 若用户手动点击图钉取消了本由提醒机制自动置顶的会话，尊重用户意愿并清理状态，绝不反复顶回
+      if (meta.autoPinned && pinnedNow.size >= 0 && !pinnedNow.has(sid)) {
+        delete state.entries[sid];
+        changed = true;
+      }
+    }
+    if (changed) persistAndNotify();
+    return changed;
+  };
+
+  const getSnapshot = () => {
+    const items = {};
+    for (const [sid, meta] of Object.entries(state.entries)) {
+      items[sid] = { ...meta };
+    }
+    return {
+      enabled: state.enabled,
+      count: Object.keys(items).length,
+      items,
+    };
+  };
+
+  const markNeedsAttention = (sessionId, reason = "turn_end") =>
+    enqueue(async () => {
+      const sid = String(sessionId || "").trim();
+      if (!sid || !state.enabled) return { ok: false, skipped: "disabled" };
+      const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
+      if (!registry || typeof registry.pinSession !== "function") {
+        return { ok: false, skipped: "no_registry" };
+      }
+      if (!isSessionEligibleForAutoPin(registry, sid)) {
+        return { ok: false, skipped: "ineligible" };
+      }
+
+      const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
+      const prev = state.entries[sid] || null;
+      const nowIso = new Date().toISOString();
+
+      // 若对话原本就已被用户手动置顶（不在我们的自动置顶清单中），只点亮「待回」角标，绝不篡改手动置顶归属权
+      if (pinnedNow.has(sid) && (!prev || prev.autoPinned === false)) {
+        state.entries[sid] = {
+          autoPinned: false,
+          reason: String(reason || "turn_end"),
+          pinnedAt: prev?.pinnedAt || nowIso,
+          updatedAt: nowIso,
+        };
+        persistAndNotify();
+        writePluginLog("auto-pin marked existing manual pin", { sessionId: sid, reason });
+        return { ok: true, sessionId: sid, autoPinned: false, reason };
+      }
+
+      try {
+        await registry.pinSession(sid);
+      } catch (err) {
+        writePluginLog("auto-pin pinSession skipped", {
+          sessionId: sid,
+          reason,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return { ok: false, skipped: "pin_failed" };
+      }
+
+      state.entries[sid] = {
+        autoPinned: true,
+        reason: String(reason || "turn_end"),
+        pinnedAt: prev?.pinnedAt || nowIso,
+        updatedAt: nowIso,
+      };
+      persistAndNotify();
+      writePluginLog("auto-pin elevated session to top", { sessionId: sid, reason });
+      return { ok: true, sessionId: sid, autoPinned: true, reason };
+    });
+
+  const clearAttention = (sessionId, { onlyIfReason = "" } = {}) =>
+    enqueue(async () => {
+      const sid = String(sessionId || "").trim();
+      if (!sid) return { ok: false, skipped: "empty" };
+      const prev = state.entries[sid];
+      if (!prev) return { ok: false, skipped: "not_tracked" };
+      if (onlyIfReason && prev.reason !== onlyIfReason) {
+        return { ok: false, skipped: "reason_mismatch" };
+      }
+
+      delete state.entries[sid];
+      persistAndNotify();
+
+      let unpinned = false;
+      const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
+      if (prev.autoPinned && registry && typeof registry.unpinSession === "function") {
+        const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
+        if (pinnedNow.size === 0 || pinnedNow.has(sid)) {
+          try {
+            await registry.unpinSession(sid);
+            unpinned = true;
+          } catch (err) {
+            writePluginLog("auto-pin unpinSession failed", {
+              sessionId: sid,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+      }
+      writePluginLog("auto-pin cleared attention", { sessionId: sid, wasAutoPinned: prev.autoPinned, unpinned });
+      return { ok: true, sessionId: sid, unpinned };
+    });
+
+  const clearAllAutoPins = () =>
+    enqueue(async () => {
+      const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
+      const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
+      const allSids = Object.keys(state.entries);
+      let unpinnedCount = 0;
+      for (const sid of allSids) {
+        const meta = state.entries[sid];
+        delete state.entries[sid];
+        if (meta?.autoPinned && registry && typeof registry.unpinSession === "function") {
+          if (pinnedNow.size === 0 || pinnedNow.has(sid)) {
+            try {
+              await registry.unpinSession(sid);
+              unpinnedCount += 1;
+            } catch {}
+          }
+        }
+      }
+      if (allSids.length > 0) persistAndNotify();
+      return { ok: true, clearedCount: allSids.length, unpinnedCount };
+    });
+
+  const setEnabled = (nextEnabled) =>
+    enqueue(async () => {
+      state.enabled = Boolean(nextEnabled);
+      persistAndNotify();
+      return getSnapshot();
+    });
+
+  const attachEvents = (ctx) => {
+    const disposers = [];
+    if (typeof ctx?.on !== "function") return () => {};
+
+    const offSession = ctx.on("session/event", (sessionOrId, event) => {
+      if (!sessionOrId || !event) return;
+      const sid =
+        typeof sessionOrId === "string"
+          ? sessionOrId.trim()
+          : String(sessionOrId?.id || sessionOrId?.sessionId || "").trim();
+      if (!sid) return;
+
+      const type = String(event.type || "");
+      if (type === "user/message" || type === "message/user" || type === "turn/start") {
+        void clearAttention(sid);
+        return;
+      }
+      if (type === "tool/call") {
+        const toolName = String(event?.data?.name ?? event?.data?.toolName ?? event?.name ?? "").trim();
+        if (QUESTION_TOOL_RE.test(toolName)) {
+          void markNeedsAttention(sid, "question");
+        }
+        return;
+      }
+      if (type === "tool/result") {
+        if (state.entries[sid]?.reason === "question") {
+          void clearAttention(sid, { onlyIfReason: "question" });
+        }
+        return;
+      }
+      if (type === "turn/end") {
+        const reasonKind = String(event?.reason?.kind ?? event?.data?.reason?.kind ?? "completed").toLowerCase();
+        if (CANCELLED_TURN_REASONS.has(reasonKind)) return;
+        const pinReason = reasonKind === "error" || reasonKind === "failed" ? "error" : "turn_end";
+        void markNeedsAttention(sid, pinReason);
+      }
+    });
+    if (typeof offSession === "function") disposers.push(offSession);
+
+    // 透明旁路监听权限审批瀑布流：弹审批卡立刻置顶，放行/拒绝结束后自动撤销
+    const offApproval = ctx.on("approval/request", (request, next) => {
+      const sid = String(request?.agent?.session?.id ?? request?.sessionId ?? "").trim();
+      if (sid) {
+        void markNeedsAttention(sid, "approval");
+      }
+      const res = typeof next === "function" ? next() : undefined;
+      if (sid && res && typeof res.finally === "function") {
+        res.finally(() => {
+          void clearAttention(sid, { onlyIfReason: "approval" });
+        });
+      }
+      return res;
+    });
+    if (typeof offApproval === "function") disposers.push(offApproval);
+
+    return () => {
+      for (const d of disposers) {
+        try {
+          d();
+        } catch {}
+      }
+    };
+  };
+
+  return {
+    markNeedsAttention,
+    clearAttention,
+    clearAllAutoPins,
+    reconcileWithRegistry,
+    setEnabled,
+    getSnapshot,
+    attachEvents,
+  };
+}
+
+export async function handleAutoPinsRequest(req, res, { controller = null } = {}) {
+  const json = (status, body) => {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  };
+  if (!isAllowedOrigin(req)) {
+    return json(403, { ok: false, error: "拒绝跨站调用" });
+  }
+  if (!controller) {
+    return json(503, { ok: false, error: "自动置顶控制器未初始化" });
+  }
+  const method = (req.method || "GET").toUpperCase();
+  if (method === "GET") {
+    controller.reconcileWithRegistry();
+    return json(200, { ok: true, ...controller.getSnapshot() });
+  }
+  if (method !== "POST") {
+    return json(405, { ok: false, error: "仅支持 GET / POST 请求" });
+  }
+
+  let rawBody = "";
+  try {
+    rawBody = await new Promise((resolveBody, rejectBody) => {
+      const chunks = [];
+      let total = 0;
+      req.on("data", (chunk) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+        total += buf.length;
+        if (total > 16 * 1024) {
+          rejectBody(new Error("请求体过大"));
+          try { req.destroy(); } catch {}
+          return;
+        }
+        chunks.push(buf);
+      });
+      req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", rejectBody);
+    });
+  } catch (err) {
+    return json(400, { ok: false, error: err instanceof Error ? err.message : "读取请求失败" });
+  }
+
+  let parsed = {};
+  try {
+    parsed = rawBody.trim() ? JSON.parse(rawBody) : {};
+  } catch {
+    return json(400, { ok: false, error: "无效的 JSON 请求体" });
+  }
+
+  const action = String(parsed.action || "").trim().toLowerCase();
+  const sessionId = String(parsed.sessionId || "").trim();
+  try {
+    if (action === "enable") {
+      const snap = await controller.setEnabled(true);
+      return json(200, { ok: true, ...snap });
+    }
+    if (action === "disable") {
+      const snap = await controller.setEnabled(false);
+      return json(200, { ok: true, ...snap });
+    }
+    if (action === "toggle") {
+      const cur = controller.getSnapshot();
+      const snap = await controller.setEnabled(!cur.enabled);
+      return json(200, { ok: true, ...snap });
+    }
+    if (action === "clear") {
+      const cleared = await controller.clearAllAutoPins();
+      return json(200, { ok: true, ...cleared, ...controller.getSnapshot() });
+    }
+    if (action === "dismiss" && sessionId) {
+      await controller.clearAttention(sessionId);
+      return json(200, { ok: true, ...controller.getSnapshot() });
+    }
+    return json(400, { ok: false, error: `不支持的 action：${action || "(空)"}` });
+  } catch (err) {
+    return json(500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 export async function handleComposerDiagRequest(
   req,
   res,
@@ -2051,7 +2468,7 @@ function hasDshConnectionGate(connection) {
   );
 }
 
-function mountFinderRoutes(scope, webServer, connection, liveMonitor, getWorkspaceRegistry) {
+function mountFinderRoutes(scope, webServer, connection, liveMonitor, getWorkspaceRegistry, autoPinCtrl) {
   if (!webServer || typeof webServer.register !== "function") return false;
   if (!hasDshConnectionGate(connection)) {
     writePluginLog("webServer routes skipped: connection admission service unavailable");
@@ -2075,6 +2492,17 @@ function mountFinderRoutes(scope, webServer, connection, liveMonitor, getWorkspa
         }),
       ),
     },
+    ...(autoPinCtrl
+      ? [
+          {
+            kind: "exact",
+            path: "/plugins/finder-reveal/auto-pins",
+            handler: guardDshRouteHandler(connection, (req, res) =>
+              void handleAutoPinsRequest(req, res, { controller: autoPinCtrl }),
+            ),
+          },
+        ]
+      : []),
     ...(liveMonitor
       ? [
           { kind: "exact", path: "/plugins/finder-reveal/live", handler: guardDshRouteHandler(connection, (req, res) => void Promise.resolve(liveMonitor.handleSnapshotRequest(req, res)).catch(() => {})) },
@@ -2171,18 +2599,36 @@ export function apply(ctx, config = {}) {
   registerFinderRevealDshGoNative(ctx, { liveMonitor, config });
 
   const getWorkspaceRegistry = () => safeCtxGet(ctx, "workspaceRegistry");
+  const autoPinCtrl = createSessionAutoPinController({
+    getWorkspaceRegistry,
+    defaultEnabled: config?.autoPinOnReply !== false,
+  });
+  const detachAutoPinEvents = autoPinCtrl.attachEvents(ctx);
+  if (typeof ctx?.effect === "function") {
+    ctx.effect(() => () => detachAutoPinEvents());
+  }
+
   let routesMounted = false;
   const directWs = safeCtxGet(ctx, "webServer");
   const directConn = safeCtxGet(ctx, "connection");
   if (directWs && directConn) {
-    routesMounted = mountFinderRoutes(ctx, directWs, directConn, liveMonitor, getWorkspaceRegistry);
+    routesMounted = mountFinderRoutes(ctx, directWs, directConn, liveMonitor, getWorkspaceRegistry, autoPinCtrl);
   }
   if (!routesMounted && typeof ctx?.inject === "function") {
     ctx.inject(["webServer", "connection"], (sub) => {
       if (routesMounted) return;
       const ws = safeCtxGet(sub, "webServer");
       const conn = safeCtxGet(sub, "connection");
-      if (ws && conn) routesMounted = mountFinderRoutes(sub, ws, conn, liveMonitor, () => safeCtxGet(sub, "workspaceRegistry") || getWorkspaceRegistry());
+      if (ws && conn) {
+        routesMounted = mountFinderRoutes(
+          sub,
+          ws,
+          conn,
+          liveMonitor,
+          () => safeCtxGet(sub, "workspaceRegistry") || getWorkspaceRegistry(),
+          autoPinCtrl,
+        );
+      }
     });
   }
 
@@ -2359,6 +2805,59 @@ export function apply(ctx, config = {}) {
         ctx.effect(() => () => {
           if (typeof disposePinCmd === "function") disposePinCmd();
           else disposePinCmd?.dispose?.();
+        });
+      }
+    } catch {}
+
+    // Register /autopin command to inspect/toggle/clear auto-pin-on-reply reminders.
+    try {
+      const disposeAutoPinCmd = commandsSvc.register({
+        name: "autopin",
+        description: "管理“AI回完/审批自动置顶，回复即自动撤销”提醒（支持 /autopin on | off | clear）",
+        input: { hint: "[留空查看状态 | on 开启 | off 关闭 | clear 一键撤销全部自动置顶]" },
+        handler: async (invocation) => {
+          const subCmd = String(invocation?.rawInput ?? invocation?.input ?? "").trim().toLowerCase();
+          if (subCmd === "on" || subCmd === "enable") {
+            await autoPinCtrl.setEnabled(true);
+            return "已开启 **待回自动置顶**：AI 回答完毕或等待审批时会自动置顶到最上方，你回复后自动撤销归位。";
+          }
+          if (subCmd === "off" || subCmd === "disable") {
+            await autoPinCtrl.setEnabled(false);
+            return "已关闭 **待回自动置顶**（不会影响已手动置顶的对话；输入 `/autopin on` 可随时恢复）。";
+          }
+          if (subCmd === "clear" || subCmd === "reset") {
+            const res = await autoPinCtrl.clearAllAutoPins();
+            return `已清空全部自动待回提醒（共撤销 ${res.unpinnedCount} 条自动置顶，你手动置顶的对话均保持不动）。`;
+          }
+          autoPinCtrl.reconcileWithRegistry();
+          const snap = autoPinCtrl.getSnapshot();
+          const sessionsSvc = safeCtxGet(ctx, "sessions");
+          const entries = Object.entries(snap.items);
+          const reasonMap = { turn_end: "待回", approval: "待审批", question: "待选择", error: "异常" };
+          const listText =
+            entries.length === 0
+              ? "- 当前暂无待回复自动置顶对话"
+              : entries
+                  .map(([sid, meta], idx) => {
+                    const sess = sessionsSvc?.get?.(sid);
+                    const title = sess?.displayTitle || sess?.title || sess?.header?.title || sid;
+                    const tag = reasonMap[meta.reason] || "待回";
+                    const pinNote = meta.autoPinned ? "自动置顶" : "保留原手动置顶";
+                    return `${idx + 1}. **[${tag}]** ${title}（${pinNote}）`;
+                  })
+                  .join("\n");
+          return [
+            `### 待回自动置顶状态：${snap.enabled ? "🟢 已开启" : "⚪ 已关闭"}`,
+            listText,
+            "",
+            "可用指令：`/autopin on` 开启 · `/autopin off` 关闭 · `/autopin clear` 一键全部撤回",
+          ].join("\n");
+        },
+      });
+      if (typeof ctx.effect === "function") {
+        ctx.effect(() => () => {
+          if (typeof disposeAutoPinCmd === "function") disposeAutoPinCmd();
+          else disposeAutoPinCmd?.dispose?.();
         });
       }
     } catch {}

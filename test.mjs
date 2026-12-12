@@ -11,11 +11,13 @@ import {
   cleanGeneratedTitle,
   computeWorkspacePinOperation,
   computeWorkspaceReconcileMoves,
+  createSessionAutoPinController,
   extractSessionDialogSnippet,
   fallbackSummarizeTitle,
   forwardCompactCommand,
   generateThreadTopicTitle,
   guardDshRouteHandler,
+  handleAutoPinsRequest,
   handleComposerDiagRequest,
   handleOpenRequest,
   handleViewRequest,
@@ -1255,6 +1257,266 @@ test("installWorkspacePinController registers native workspace context menu and 
   assert.deepEqual(Array.from(w1Items, (i) => i.label), ["取消置顶"]);
   const w2Items = registeredMenu.resolve({ workspaceId: "w2", displayTitle: "项目二" });
   assert.deepEqual(Array.from(w2Items, (i) => i.label), ["移到最顶", "取消置顶"]);
+
+  ctrl.dispose();
+});
+
+test("createSessionAutoPinController AI回完与审批自动置顶、回复自动撤销，且绝不误撤手动置顶", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const tmpDir = mkdtempSync(join(tmpdir(), "dfr-autopin-"));
+  const storeFile = join(tmpDir, "auto-pinned-sessions.json");
+
+  try {
+    // 模拟官方 workspaceRegistry（含手动置顶 s-manual、已归档 s-archived、普通会话 s-normal）
+    const pinnedList = ["s-manual"];
+    const archivedSet = new Set(["s-archived"]);
+    const pinCalls = [];
+    const unpinCalls = [];
+    const registry = {
+      list: () => [
+        { id: "w1", sessionIds: ["s-normal", "s-manual", "s-approval", "s-archived"] },
+      ],
+      get pinnedSessionIds() {
+        return [...pinnedList];
+      },
+      get archivedSessionIds() {
+        return [...archivedSet];
+      },
+      pinSession: async (sid) => {
+        pinCalls.push(sid);
+        const idx = pinnedList.indexOf(sid);
+        if (idx >= 0) pinnedList.splice(idx, 1);
+        pinnedList.unshift(sid);
+      },
+      unpinSession: async (sid) => {
+        unpinCalls.push(sid);
+        const idx = pinnedList.indexOf(sid);
+        if (idx >= 0) pinnedList.splice(idx, 1);
+      },
+    };
+
+    const listeners = new Map();
+    const fakeCtx = {
+      on: (eventName, fn) => {
+        if (!listeners.has(eventName)) listeners.set(eventName, []);
+        listeners.get(eventName).push(fn);
+        return () => {
+          const arr = listeners.get(eventName) || [];
+          const i = arr.indexOf(fn);
+          if (i >= 0) arr.splice(i, 1);
+        };
+      },
+    };
+    const emitSession = (sid, ev) => {
+      for (const fn of listeners.get("session/event") || []) fn({ id: sid }, ev);
+    };
+
+    const ctrl = createSessionAutoPinController({
+      getWorkspaceRegistry: () => registry,
+      storeFile,
+      defaultEnabled: true,
+    });
+    const detach = ctrl.attachEvents(fakeCtx);
+
+    // 1. 普通会话 AI 回完 (turn/end) -> 自动置顶到最顶第 1 位
+    emitSession("s-normal", { type: "turn/end", reason: { kind: "completed" } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList[0], "s-normal");
+    assert.equal(ctrl.getSnapshot().items["s-normal"]?.autoPinned, true);
+    assert.equal(ctrl.getSnapshot().items["s-normal"]?.reason, "turn_end");
+
+    // 2. 用户在 s-normal 发送回复 (user/message) -> 自动撤销置顶还回去
+    emitSession("s-normal", { type: "user/message" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList.includes("s-normal"), false);
+    assert.equal(ctrl.getSnapshot().items["s-normal"], undefined);
+    assert.deepEqual(unpinCalls, ["s-normal"]);
+
+    // 3. 原本已手动置顶的 s-manual 回完 -> 不抢占置顶归属权，仅亮角标；用户回复后绝不误撤手动置顶
+    emitSession("s-manual", { type: "turn/end", reason: { kind: "completed" } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.getSnapshot().items["s-manual"]?.autoPinned, false);
+    emitSession("s-manual", { type: "user/message" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList.includes("s-manual"), true, "must never unpin user's manually pinned session");
+    assert.equal(ctrl.getSnapshot().items["s-manual"], undefined);
+
+    // 4. 审批瀑布流 approval/request -> 立刻旁路置顶，审批结果返回后自动撤销
+    let resolveApproval;
+    const approvalFn = listeners.get("approval/request")[0];
+    const approvalResult = approvalFn(
+      { agent: { session: { id: "s-approval" } } },
+      () => new Promise((res) => { resolveApproval = res; }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList[0], "s-approval");
+    assert.equal(ctrl.getSnapshot().items["s-approval"]?.reason, "approval");
+    resolveApproval({ decision: "accept" });
+    assert.deepEqual(await approvalResult, { decision: "accept" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList.includes("s-approval"), false);
+
+    // 5. 内部临时会话、已归档会话、未知会话、用户主动取消回合均不瞎顶
+    const beforePinCalls = pinCalls.length;
+    emitSession("dsh-title-abc", { type: "turn/end", reason: { kind: "completed" } });
+    emitSession("s-archived", { type: "turn/end", reason: { kind: "completed" } });
+    emitSession("s-unknown-999", { type: "turn/end", reason: { kind: "completed" } });
+    emitSession("s-normal", { type: "turn/end", reason: { kind: "cancelled" } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinCalls.length, beforePinCalls);
+
+    // 6. 提问卡 tool/call 置顶，tool/result 撤销
+    emitSession("s-normal", { type: "tool/call", data: { name: "ask_user_question" } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList[0], "s-normal");
+    assert.equal(ctrl.getSnapshot().items["s-normal"]?.reason, "question");
+    emitSession("s-normal", { type: "tool/result", data: { name: "ask_user_question" } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList.includes("s-normal"), false);
+
+    // 7. 用户在侧边栏手动取消某条自动置顶 -> reconcile 静默清理，不反复顶回
+    emitSession("s-normal", { type: "turn/end", reason: { kind: "completed" } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pinnedList[0], "s-normal");
+    pinnedList.splice(pinnedList.indexOf("s-normal"), 1);
+    assert.equal(ctrl.reconcileWithRegistry(), true);
+    assert.equal(ctrl.getSnapshot().items["s-normal"], undefined);
+
+    detach();
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("handleAutoPinsRequest 路由鉴权与 toggle/clear 控制正常", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const tmpDir = mkdtempSync(join(tmpdir(), "dfr-autopin-api-"));
+  const storeFile = join(tmpDir, "auto-pinned-sessions.json");
+
+  try {
+    const pinned = [];
+    const registry = {
+      list: () => [{ id: "w1", sessionIds: ["s1"] }],
+      get pinnedSessionIds() { return [...pinned]; },
+      pinSession: async (sid) => { pinned.unshift(sid); },
+      unpinSession: async (sid) => {
+        const i = pinned.indexOf(sid);
+        if (i >= 0) pinned.splice(i, 1);
+      },
+    };
+    const ctrl = createSessionAutoPinController({ getWorkspaceRegistry: () => registry, storeFile });
+    await ctrl.markNeedsAttention("s1", "turn_end");
+
+    const callApi = async (method, body = null, origin = "http://127.0.0.1:62564") => {
+      const req = Readable.from(body ? [JSON.stringify(body)] : []);
+      req.method = method;
+      req.headers = { host: "127.0.0.1:62564", ...(origin ? { origin } : {}) };
+      let status = 0;
+      let raw = "";
+      const res = {
+        writeHead: (code) => { status = code; },
+        end: (txt) => { raw = String(txt || ""); },
+      };
+      await handleAutoPinsRequest(req, res, { controller: ctrl });
+      return { status, json: JSON.parse(raw) };
+    };
+
+    const evil = await callApi("GET", null, "https://evil.example.com");
+    assert.equal(evil.status, 403);
+
+    const g1 = await callApi("GET");
+    assert.equal(g1.status, 200);
+    assert.equal(g1.json.enabled, true);
+    assert.equal(g1.json.items.s1.reason, "turn_end");
+
+    const cleared = await callApi("POST", { action: "clear" });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.json.unpinnedCount, 1);
+    assert.equal(pinned.length, 0);
+
+    const toggled = await callApi("POST", { action: "disable" });
+    assert.equal(toggled.json.enabled, false);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("installSessionAutoPinBadgeController 在对话行无侵入打上待回/审批角标并在撤销后清除", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  let registered = null;
+  const fakeWindow = {
+    __ModuleLoader__: { load(spec) { registered = spec; } },
+    __DSH_BOOT__: { apiOrigin: "http://127.0.0.1:62564" },
+    location: { origin: "http://127.0.0.1:62564" },
+  };
+  new Function("window", "document", "console", src)(fakeWindow, undefined, console);
+  const mod = registered.factory(() => ({}));
+
+  const makeRow = (sid) => {
+    const attrs = new Map([["data-row-key", `session:${sid}`]]);
+    return {
+      children: [],
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      hasAttribute: (k) => attrs.has(k),
+      removeAttribute: (k) => attrs.delete(k),
+    };
+  };
+  const r1 = makeRow("s1");
+  const r2 = makeRow("s2");
+  const r3 = makeRow("s3");
+
+  let hostItems = {
+    s1: { autoPinned: true, reason: "turn_end" },
+    s2: { autoPinned: true, reason: "approval" },
+  };
+  let subCb = null;
+  const fakeCtx = {
+    workspaces: {
+      list: {
+        subscribe: (cb) => {
+          subCb = cb;
+          return () => {};
+        },
+      },
+    },
+  };
+  const ctrl = mod.installSessionAutoPinBadgeController(fakeCtx, {
+    document: {
+      visibilityState: "visible",
+      querySelectorAll: () => [r1, r2, r3],
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    window: {
+      location: { origin: "http://127.0.0.1:62564" },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      localStorage: { getItem: () => null, setItem: () => {} },
+    },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, enabled: true, items: hostItems }) }),
+    apiOrigin: "http://127.0.0.1:62564",
+    pollIntervalMs: 0,
+  });
+
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(r1.getAttribute("data-dfr-autopin"), "turn_end");
+  assert.equal(r1.getAttribute("data-dfr-autopin-label"), "待回");
+  assert.equal(r2.getAttribute("data-dfr-autopin"), "approval");
+  assert.equal(r2.getAttribute("data-dfr-autopin-label"), "审批");
+  assert.equal(r3.hasAttribute("data-dfr-autopin"), false);
+  assert.equal(r1.children.length, 0, "must never mutate React children inside session rows");
+
+  // 模拟用户回复 s1 -> 后端撤销后 workspaces.list 推送触发刷新 -> 角标立刻摘除
+  hostItems = { s2: { autoPinned: true, reason: "approval" } };
+  subCb?.();
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(r1.hasAttribute("data-dfr-autopin"), false);
+  assert.equal(r1.hasAttribute("data-dfr-autopin-label"), false);
+  assert.equal(r2.getAttribute("data-dfr-autopin"), "approval");
 
   ctrl.dispose();
 });
