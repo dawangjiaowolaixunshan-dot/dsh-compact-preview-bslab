@@ -1559,7 +1559,7 @@ table[data-dfr-table="1"] code {
         iframeEl.src = `${viewUrl}&live=1`;
         iframeEl.style.flex = "1";
         iframeEl.style.height = "100%";
-        iframeEl.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-modals");
+        iframeEl.setAttribute("sandbox", "allow-scripts allow-forms allow-popups allow-modals");
         box.appendChild(iframeEl);
 
         const errBar = document.createElement("div");
@@ -1580,6 +1580,7 @@ table[data-dfr-table="1"] code {
         box.appendChild(errBar);
 
         const onMsg = (ev) => {
+          if (!iframeEl || ev?.source !== iframeEl.contentWindow) return;
           const d = ev?.data;
           if (!d || d.type !== "dfr-html-error") return;
           lastErrPayload = d;
