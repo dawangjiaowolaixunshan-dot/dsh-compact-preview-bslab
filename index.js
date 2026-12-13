@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import crypto from "node:crypto";
+import { appendFileSync, closeSync, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectMeshFile } from "./mesh-inspect.js";
 import { registerFinderRevealDshGoNative } from "./dsh-go-native.js";
@@ -10,8 +11,8 @@ export const name = "dsh-finder-reveal";
 export const inject = ["commands"];
 
 const __pluginDir = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_LOG_MAX_BYTES = 512 * 1024;
-const PLUGIN_LOG_KEEP_BYTES = 256 * 1024;
+const PLUGIN_LOG_MAX_BYTES = 320 * 1024;
+const PLUGIN_LOG_KEEP_BYTES = 160 * 1024;
 let pluginLogWriteCount = 0;
 
 function rotatePluginLogIfNeeded(logPath) {
@@ -28,7 +29,14 @@ function rotatePluginLogIfNeeded(logPath) {
       let text = buf.toString("utf8");
       const firstNl = text.indexOf("\n");
       if (firstNl >= 0 && st.size > readSize) text = text.slice(firstNl + 1);
-      writeFileSync(logPath, `[${new Date().toISOString()}] [dsh-finder-reveal] log rotated (prev=${st.size}B)\n` + text, "utf8");
+      const tmp = `${logPath}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.tmp`;
+      try {
+        writeFileSync(tmp, `[${new Date().toISOString()}] [dsh-finder-reveal] log rotated (prev=${st.size}B)\n` + text, "utf8");
+        renameSync(tmp, logPath);
+      } catch (err) {
+        try { unlinkSync(tmp); } catch {}
+        throw err;
+      }
     } finally {
       closeSync(fd);
     }
@@ -41,8 +49,55 @@ function writePluginLog(msg, detail) {
     const line = `[${new Date().toISOString()}] [dsh-finder-reveal] ${msg}${detail ? " " + JSON.stringify(detail) : ""}\n`;
     appendFileSync(logPath, line, "utf8");
     pluginLogWriteCount += 1;
-    if (pluginLogWriteCount % 32 === 0) rotatePluginLogIfNeeded(logPath);
+    if (pluginLogWriteCount % 16 === 0 || line.length >= 4096) rotatePluginLogIfNeeded(logPath);
   } catch {}
+}
+
+export function isBlockedSensitivePath(targetPath) {
+  if (typeof targetPath !== "string" || !targetPath || targetPath.includes("\0")) return true;
+  const resolved = resolve(targetPath);
+  const norm = resolved.replace(/\\/g, "/");
+  const lower = norm.toLowerCase();
+  const home = homedir().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+
+  const sensitiveHomePrefixes = [
+    `${home}/.ssh`,
+    `${home}/.aws`,
+    `${home}/.gnupg`,
+    `${home}/.kube`,
+    `${home}/.dsh/agy-accounts`,
+    `${home}/.dsh/auth`,
+    `${home}/library/keychains`,
+  ];
+  for (const prefix of sensitiveHomePrefixes) {
+    if (lower === prefix || lower.startsWith(`${prefix}/`)) return true;
+  }
+
+  const sensitiveHomeFiles = [
+    `${home}/.dsh/.credentials.yaml`,
+    `${home}/.dsh/.credentials.yml`,
+    `${home}/.gemini/oauth_creds.json`,
+    `${home}/.gemini/google_accounts.json`,
+    `${home}/.docker/config.json`,
+    `${home}/.npmrc`,
+    `${home}/.pypirc`,
+    `${home}/.netrc`,
+    `${home}/.git-credentials`,
+  ];
+  if (sensitiveHomeFiles.includes(lower)) return true;
+
+  if (/\/(?:\.ssh|\.aws|\.gnupg|\.kube)(?:\/|$)/i.test(norm)) return true;
+  if (/^\/(?:private\/)?etc\/(?:shadow|master\.passwd|sudoers|passwd)(?:\/|$)/i.test(norm)) return true;
+  if (/^\/(?:proc|dev)(?:\/|$)/i.test(norm)) return true;
+
+  const base = basename(norm).toLowerCase();
+  if (base === ".credentials.yaml" || base === ".credentials.yml") return true;
+  if ((base === ".env" || base.startsWith(".env.")) && !/^\.env\.(?:example|sample|template|dist)$/i.test(base)) {
+    return true;
+  }
+  if (/^(?:id_rsa|id_dsa|id_ecdsa|id_ed25519)(?:\.pub)?$/i.test(base)) return true;
+  if (/\.(?:pem|key|p12|pfx)$/i.test(base)) return true;
+  return false;
 }
 
 /**
@@ -52,6 +107,7 @@ function writePluginLog(msg, detail) {
  */
 export function normalizeLocalPath(rawInput) {
   if (typeof rawInput !== "string") return "";
+  if (rawInput.includes("\0")) return "";
   let s = rawInput.trim();
   if (!s) return "";
 
@@ -75,7 +131,11 @@ export function normalizeLocalPath(rawInput) {
     try {
       s = fileURLToPath(s);
     } catch {
-      s = decodeURIComponent(s.replace(/^file:\/\//i, ""));
+      try {
+        s = decodeURIComponent(s.replace(/^file:\/\//i, ""));
+      } catch {
+        return "";
+      }
     }
   } else {
     try {
@@ -84,6 +144,8 @@ export function normalizeLocalPath(rawInput) {
       // Keep original string if percent-decoding fails.
     }
   }
+
+  if (s.includes("\0")) return "";
 
   // Strip trailing :line or :line-end or :line:col (only when not a Windows drive prefix).
   s = s.replace(/:(\d+)(?:[-–:]\d+)*$/, "").trim();
@@ -94,41 +156,87 @@ export function normalizeLocalPath(rawInput) {
     s = resolve(homedir(), s.slice(2));
   }
 
-  if (!s || !isAbsolute(s)) return "";
-  return s;
+  if (!s || !isAbsolute(s) || s.includes("\0")) return "";
+  return resolve(s);
+}
+
+function tryResolveRealpath(targetPath, { exists, stat, lstat, realpath } = {}) {
+  const usingRealFs = exists === existsSync && stat === statSync && !lstat && !realpath;
+  const realFn = typeof realpath === "function" ? realpath : usingRealFs ? realpathSync : null;
+  const lstatFn = typeof lstat === "function" ? lstat : usingRealFs ? lstatSync : null;
+  let isSymlink = false;
+  if (lstatFn) {
+    try {
+      isSymlink = Boolean(lstatFn(targetPath)?.isSymbolicLink?.());
+    } catch {}
+  }
+  let realPath = targetPath;
+  if (realFn) {
+    try {
+      realPath = realFn(targetPath);
+    } catch {
+      realPath = targetPath;
+    }
+  }
+  return { isSymlink, realPath };
 }
 
 /**
  * Resolve an existing target path; if the file was deleted/moved but its parent
  * folder still exists, reveal falls back to the nearest existing ancestor.
  */
-export function resolveExistingTarget(rawPath, { reveal = true, exists = existsSync } = {}) {
+export function resolveExistingTarget(
+  rawPath,
+  { reveal = true, exists = existsSync, stat = statSync, lstat = null, realpath = null } = {},
+) {
   const normalized = normalizeLocalPath(rawPath);
-  if (!normalized) return { ok: false, error: "无效的本地路径" };
-  if (exists(normalized)) return { ok: true, path: normalized, fallbackParent: false };
+  if (!normalized) return { ok: false, status: 400, error: "无效的本地路径" };
+  if (isBlockedSensitivePath(normalized)) {
+    return { ok: false, status: 403, error: "出于安全限制，拒绝访问敏感目录或凭据文件" };
+  }
+  if (exists(normalized)) {
+    const { realPath } = tryResolveRealpath(normalized, { exists, stat, lstat, realpath });
+    if (isBlockedSensitivePath(realPath)) {
+      return { ok: false, status: 403, error: "出于安全限制，拒绝通过符号链接访问敏感目标" };
+    }
+    return { ok: true, path: normalized, realPath, fallbackParent: false };
+  }
   if (reveal) {
     let cur = dirname(normalized);
     for (let depth = 0; depth < 3 && cur && cur !== "/"; depth++) {
-      if (exists(cur)) return { ok: true, path: cur, fallbackParent: true };
+      if (exists(cur)) {
+        if (isBlockedSensitivePath(cur)) {
+          return { ok: false, status: 403, error: "出于安全限制，拒绝访问敏感目录" };
+        }
+        const { realPath } = tryResolveRealpath(cur, { exists, stat, lstat, realpath });
+        if (isBlockedSensitivePath(realPath)) {
+          return { ok: false, status: 403, error: "出于安全限制，拒绝通过符号链接访问敏感目录" };
+        }
+        return { ok: true, path: cur, realPath, fallbackParent: true };
+      }
       cur = dirname(cur);
     }
   }
-  return { ok: false, error: `文件不存在：${normalized}` };
+  return { ok: false, status: 404, error: "文件不存在" };
 }
 
 function defaultRunOpener(targetPath, reveal) {
   return new Promise((resolvePromise) => {
+    if (typeof targetPath !== "string" || !targetPath || targetPath.includes("\0") || targetPath.startsWith("-")) {
+      resolvePromise({ ok: false, error: "目标路径包含非法参数" });
+      return;
+    }
     const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
     const args =
       process.platform === "darwin"
         ? reveal
-          ? ["-R", targetPath]
-          : [targetPath]
+          ? ["-R", "--", targetPath]
+          : ["--", targetPath]
         : process.platform === "win32"
           ? reveal
             ? [`/select,${targetPath}`]
             : [targetPath]
-          : [reveal ? dirname(targetPath) : targetPath];
+          : ["--", reveal ? dirname(targetPath) : targetPath];
 
     execFile(cmd, args, { timeout: 10_000 }, (err) => {
       if (err) {
@@ -140,25 +248,76 @@ function defaultRunOpener(targetPath, reveal) {
   });
 }
 
-function isAllowedOrigin(req) {
-  const origin = req.headers?.origin;
+export function isAllowedOrigin(req) {
+  const secFetchSite = String(req?.headers?.["sec-fetch-site"] || "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+  const origin = req?.headers?.origin;
   if (!origin) return true;
-  if (origin === "null" || origin.startsWith("dsh-app://")) return true;
+  if (origin === "null") return false;
+  if (origin.startsWith("dsh-app://")) return true;
   try {
     const parsed = new URL(origin);
-    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1";
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
   } catch {
     return false;
+  }
+}
+
+async function readBoundedJsonBody(req, maxBytes = 32 * 1024) {
+  const rawBody = await new Promise((resolveBody, rejectBody) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const fail = (message, status) => {
+      if (settled) return;
+      settled = true;
+      const err = new Error(message);
+      err.status = status;
+      rejectBody(err);
+    };
+    req.on("data", (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      total += buf.length;
+      if (total > maxBytes) {
+        fail("请求体过大", 413);
+        try { req.destroy?.(); } catch {}
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolveBody(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", (err) => {
+      fail(err instanceof Error ? err.message : "读取请求失败", 400);
+    });
+  });
+  const trimmed = rawBody.trim();
+  if (!trimmed) return {};
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const err = new Error("无效的 JSON 请求体");
+    err.status = 400;
+    throw err;
   }
 }
 
 export async function handleOpenRequest(
   req,
   res,
-  { runOpener = defaultRunOpener, exists = existsSync, stat = statSync } = {},
+  { runOpener = defaultRunOpener, exists = existsSync, stat = statSync, lstat = null, realpath = null } = {},
 ) {
   const json = (status, body) => {
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(JSON.stringify(body));
   };
 
@@ -179,9 +338,9 @@ export async function handleOpenRequest(
   const rawPath = parsedUrl.searchParams.get("path") || "";
   const reveal = parsedUrl.searchParams.get("reveal") !== "0";
   const expectFile = parsedUrl.searchParams.get("expectFile") === "1";
-  const resolved = resolveExistingTarget(rawPath, { reveal, exists });
+  const resolved = resolveExistingTarget(rawPath, { reveal, exists, stat, lstat, realpath });
   if (!resolved.ok) {
-    return json(404, { ok: false, error: resolved.error });
+    return json(resolved.status || 404, { ok: false, error: resolved.error });
   }
 
   if (!reveal && expectFile) {
@@ -232,10 +391,14 @@ const MAX_MEDIA_PREVIEW_BYTES = 1024 * 1024 * 1024; // 1 GiB for local streaming
 export function handleViewRequest(
   req,
   res,
-  { exists = existsSync, readFile = readFileSync, stat = statSync, createStream = createReadStream } = {},
+  { exists = existsSync, readFile = readFileSync, stat = statSync, createStream = createReadStream, lstat = null, realpath = null } = {},
 ) {
   const sendText = (status, text) => {
-    res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
+    res.writeHead(status, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(text);
   };
 
@@ -255,15 +418,27 @@ export function handleViewRequest(
 
   const normalized = normalizeLocalPath(parsedUrl.searchParams.get("path") || "");
   if (!normalized) return sendText(400, "无效的本地路径");
+  if (isBlockedSensitivePath(normalized)) return sendText(403, "拒绝访问敏感路径或凭据文件");
   const ext = extname(normalized).toLowerCase();
   const mime = PREVIEWABLE_MIME[ext];
   if (!mime) {
     return sendText(403, "暂不支持此文件类型的内置预览");
   }
-  if (!exists(normalized)) return sendText(404, `文件不存在：${normalized}`);
+  if (!exists(normalized)) return sendText(404, "文件不存在");
+
+  const { isSymlink, realPath } = tryResolveRealpath(normalized, { exists, stat, lstat, realpath });
+  if (isBlockedSensitivePath(realPath)) {
+    return sendText(403, "拒绝通过符号链接访问敏感路径");
+  }
+  if (isSymlink) {
+    const realExt = extname(realPath).toLowerCase();
+    if (!PREVIEWABLE_MIME[realExt]) {
+      return sendText(403, "符号链接目标不属于允许预览的文件类型");
+    }
+  }
 
   try {
-    const info = stat(normalized);
+    const info = stat(realPath);
     const isMedia = mime.startsWith("video/") || mime.startsWith("audio/");
     const maxBytes = isMedia ? MAX_MEDIA_PREVIEW_BYTES : MAX_WEB_PREVIEW_BYTES;
     if (!info.isFile() || info.size > maxBytes) {
@@ -278,42 +453,59 @@ export function handleViewRequest(
         const start = Number.parseInt(startStr, 10);
         const end = endStr ? Math.min(Number.parseInt(endStr, 10), total - 1) : total - 1;
         if (!Number.isFinite(start) || start < 0 || start >= total || end < start) {
-          res.writeHead(416, { "Content-Range": `bytes */${total}` });
+          res.writeHead(416, { "Content-Range": `bytes */${total}`, "X-Content-Type-Options": "nosniff" });
           res.end();
           return;
         }
         res.writeHead(206, {
           "Content-Type": mime,
+          "X-Content-Type-Options": "nosniff",
           "Content-Range": `bytes ${start}-${end}/${total}`,
           "Accept-Ranges": "bytes",
           "Content-Length": String(end - start + 1),
           "Cache-Control": "no-store",
         });
-        createStream(normalized, { start, end }).pipe(res);
+        const rangeStream = createStream(realPath, { start, end });
+        res.on?.("close", () => { try { rangeStream.destroy?.(); } catch {} });
+        rangeStream.on?.("error", () => { try { rangeStream.destroy?.(); res.end?.(); } catch {} });
+        rangeStream.pipe(res);
         return;
       }
       res.writeHead(200, {
         "Content-Type": mime,
+        "X-Content-Type-Options": "nosniff",
         "Accept-Ranges": "bytes",
         "Content-Length": String(total),
         "Cache-Control": "no-store",
       });
-      createStream(normalized).pipe(res);
+      const fullStream = createStream(realPath);
+      res.on?.("close", () => { try { fullStream.destroy?.(); } catch {} });
+      fullStream.on?.("error", () => { try { fullStream.destroy?.(); res.end?.(); } catch {} });
+      fullStream.pipe(res);
       return;
     }
 
-    let content = readFile(normalized);
+    let content = readFile(realPath);
     const wantsDownload = parsedUrl.searchParams.get("download") === "1";
-    const wantsLiveBridge = parsedUrl.searchParams.get("live") === "1" && (ext === ".html" || ext === ".htm" || ext === ".xhtml");
+    const isHtmlDoc = ext === ".html" || ext === ".htm" || ext === ".xhtml";
+    const wantsLiveBridge = parsedUrl.searchParams.get("live") === "1" && isHtmlDoc;
+    const isSvg = String(mime).toLowerCase().startsWith("image/svg+xml");
     const headers = {
       "Content-Type": mime,
+      "X-Content-Type-Options": "nosniff",
+      ...(isSvg
+        ? { "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox" }
+        : isHtmlDoc && !wantsDownload
+          ? { "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-modals" }
+          : {}),
       "Cache-Control": "no-store",
     };
     if (wantsDownload) {
-      const safeName = normalized.split("/").pop() || "file.html";
-      headers["Content-Disposition"] = `attachment; filename="${safeName.replace(/["\r\n]/g, "_")}"`;
+      const safeName = basename(normalized).replace(/["\\;\r\n\0]/g, "_") || "file.html";
+      headers["Content-Disposition"] = `attachment; filename="${safeName}"`;
     } else if (wantsLiveBridge) {
-      const bridgeScript = `<script data-dfr-error-bridge>(function(){if(window.__dfrErrBridge)return;window.__dfrErrBridge=1;var post=function(p){try{window.parent&&window.parent.postMessage(p,"*");}catch(e){}};window.addEventListener("error",function(e){post({type:"dfr-html-error",message:String(e.message||"Runtime error"),source:String(e.filename||""),line:Number(e.lineno||0),col:Number(e.colno||0),stack:String((e.error&&e.error.stack)||"")});});window.addEventListener("unhandledrejection",function(e){var r=e.reason;post({type:"dfr-html-error",message:String((r&&r.message)||r||"Unhandled promise rejection"),source:"",line:0,col:0,stack:String((r&&r.stack)||"")});});})();</script>`;
+      // 内置报错风暴限流（1秒最多5条+同错去重），防止 rAF 死循环抛错卡死宿主 UI
+      const bridgeScript = `<script data-dfr-error-bridge>(function(){if(window.__dfrErrBridge)return;window.__dfrErrBridge=1;var winStart=0,winCnt=0,lastKey="";var post=function(p){try{var now=Date.now();if(now-winStart>1000){winStart=now;winCnt=0;}var key=String(p.message||"")+"@"+String(p.line||0);if(key===lastKey&&winCnt>=2)return;if(winCnt>=5)return;winCnt++;lastKey=key;window.parent&&window.parent.postMessage(p,"*");}catch(e){}};window.addEventListener("error",function(e){post({type:"dfr-html-error",message:String(e.message||"Runtime error"),source:String(e.filename||""),line:Number(e.lineno||0),col:Number(e.colno||0),stack:String((e.error&&e.error.stack)||"")});});window.addEventListener("unhandledrejection",function(e){var r=e.reason;post({type:"dfr-html-error",message:String((r&&r.message)||r||"Unhandled promise rejection"),source:"",line:0,col:0,stack:String((r&&r.stack)||"")});});})();</script>`;
       const htmlStr = Buffer.isBuffer(content) ? content.toString("utf8") : String(content);
       content = /<head[^>]*>/i.test(htmlStr)
         ? htmlStr.replace(/<head[^>]*>/i, (m) => `${m}\n${bridgeScript}`)
@@ -322,13 +514,18 @@ export function handleViewRequest(
     res.writeHead(200, headers);
     res.end(content);
   } catch (err) {
-    return sendText(500, `读取失败：${String(err)}`);
+    writePluginLog("handleViewRequest read error", { error: err instanceof Error ? err.message : String(err) });
+    return sendText(500, "读取失败");
   }
 }
 
-export function handleWatchRequest(req, res, { exists = existsSync, stat = statSync } = {}) {
+export function handleWatchRequest(req, res, { exists = existsSync, stat = statSync, lstat = null, realpath = null } = {}) {
   const sendText = (status, text) => {
-    res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
+    res.writeHead(status, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(text);
   };
   if ((req.method || "GET").toUpperCase() !== "GET") return sendText(405, "仅支持 GET 请求");
@@ -340,21 +537,38 @@ export function handleWatchRequest(req, res, { exists = existsSync, stat = statS
     return sendText(400, "请求地址无效");
   }
   const normalized = normalizeLocalPath(parsedUrl.searchParams.get("path") || "");
-  if (!normalized || !exists(normalized)) return sendText(404, "目标文件不存在");
+  if (!normalized || isBlockedSensitivePath(normalized)) return sendText(403, "拒绝监听敏感路径");
+  if (!exists(normalized)) return sendText(404, "目标文件不存在");
+  const { realPath } = tryResolveRealpath(normalized, { exists, stat, lstat, realpath });
+  if (isBlockedSensitivePath(realPath)) return sendText(403, "拒绝监听敏感路径");
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
   });
   let lastStamp = "";
   try {
-    const st = stat(normalized);
+    const st = stat(realPath);
     lastStamp = `${st.mtimeMs}:${st.size}`;
   } catch {}
   res.write?.(`event: ready\ndata: ${JSON.stringify({ path: normalized, stamp: lastStamp })}\n\n`);
+  const startedAt = Date.now();
+  const MAX_WATCH_TTL_MS = 30 * 60_000;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearInterval(timer);
+  };
   const timer = setInterval(() => {
+    if (res.writableEnded || res.destroyed || (Date.now() - startedAt) > MAX_WATCH_TTL_MS) {
+      cleanup();
+      try { if (!res.writableEnded) res.end?.(); } catch {}
+      return;
+    }
     try {
-      const st = stat(normalized);
+      const st = stat(realPath);
       const next = `${st.mtimeMs}:${st.size}`;
       if (next !== lastStamp) {
         lastStamp = next;
@@ -363,14 +577,17 @@ export function handleWatchRequest(req, res, { exists = existsSync, stat = statS
     } catch {}
   }, 450);
   timer.unref?.();
-  const cleanup = () => clearInterval(timer);
   req.on?.("close", cleanup);
   res.on?.("close", cleanup);
 }
 
 export function handleMeshInspectRequest(req, res, { inspect = inspectMeshFile } = {}) {
   const sendJson = (status, data) => {
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(JSON.stringify(data));
   };
   if ((req.method || "GET").toUpperCase() !== "GET") return sendJson(405, { ok: false, error: "仅支持 GET 请求" });
@@ -383,6 +600,7 @@ export function handleMeshInspectRequest(req, res, { inspect = inspectMeshFile }
   }
   const normalized = normalizeLocalPath(parsedUrl.searchParams.get("path") || "");
   if (!normalized) return sendJson(400, { ok: false, error: "无效的本地路径" });
+  if (isBlockedSensitivePath(normalized)) return sendJson(403, { ok: false, error: "拒绝检查敏感路径" });
   try {
     const result = inspect(normalized);
     return sendJson(200, { ok: true, path: normalized, ...result });
@@ -393,13 +611,26 @@ export function handleMeshInspectRequest(req, res, { inspect = inspectMeshFile }
 
 function defaultRunZip(sourcePath, zipPath) {
   return new Promise((resolvePromise) => {
+    if (
+      typeof sourcePath !== "string" ||
+      typeof zipPath !== "string" ||
+      !sourcePath ||
+      !zipPath ||
+      sourcePath.includes("\0") ||
+      zipPath.includes("\0") ||
+      sourcePath.startsWith("-") ||
+      zipPath.startsWith("-")
+    ) {
+      resolvePromise({ ok: false, error: "非法打包路径" });
+      return;
+    }
     if (process.platform === "darwin") {
-      execFile("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", sourcePath, zipPath], { timeout: 60_000 }, (err) => {
+      execFile("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", "--", sourcePath, zipPath], { timeout: 60_000 }, (err) => {
         if (err) resolvePromise({ ok: false, error: err.message || "压缩失败" });
         else resolvePromise({ ok: true });
       });
     } else {
-      execFile("zip", ["-r", "-q", zipPath, sourcePath], { timeout: 60_000 }, (err) => {
+      execFile("zip", ["-r", "-q", "-y", zipPath, "--", sourcePath], { timeout: 60_000 }, (err) => {
         if (err) resolvePromise({ ok: false, error: err.message || "压缩失败" });
         else resolvePromise({ ok: true });
       });
@@ -407,9 +638,17 @@ function defaultRunZip(sourcePath, zipPath) {
   });
 }
 
-export async function handleZipRequest(req, res, { exists = existsSync, runZip = defaultRunZip, runOpener = defaultRunOpener } = {}) {
+export async function handleZipRequest(
+  req,
+  res,
+  { exists = existsSync, stat = statSync, lstat = null, realpath = null, runZip = defaultRunZip, runOpener = defaultRunOpener } = {},
+) {
   const json = (status, body) => {
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(JSON.stringify(body));
   };
   if ((req.method || "GET").toUpperCase() !== "POST") return json(405, { ok: false, error: "仅支持 POST 请求" });
@@ -421,7 +660,11 @@ export async function handleZipRequest(req, res, { exists = existsSync, runZip =
     return json(400, { ok: false, error: "请求地址无效" });
   }
   const sourcePath = normalizeLocalPath(parsedUrl.searchParams.get("path") || "");
-  if (!sourcePath || !exists(sourcePath)) return json(404, { ok: false, error: `文件不存在：${sourcePath}` });
+  if (!sourcePath) return json(400, { ok: false, error: "无效的本地路径" });
+  if (isBlockedSensitivePath(sourcePath)) return json(403, { ok: false, error: "拒绝打包敏感路径或凭据文件" });
+  if (!exists(sourcePath)) return json(404, { ok: false, error: "文件不存在" });
+  const { realPath } = tryResolveRealpath(sourcePath, { exists, stat, lstat, realpath });
+  if (isBlockedSensitivePath(realPath)) return json(403, { ok: false, error: "拒绝通过符号链接打包敏感路径" });
   const zipPath = `${sourcePath}.zip`;
   const zipped = await runZip(sourcePath, zipPath);
   if (!zipped.ok) return json(500, { ok: false, error: zipped.error });
@@ -1534,12 +1777,20 @@ export function createDshLiveMonitor(ctx) {
 
   const handleSnapshotRequest = async (req, res) => {
     if ((req.method || "GET").toUpperCase() !== "GET") {
-      res.writeHead(405, { "Content-Type": "application/json; charset=utf-8" });
+      res.writeHead(405, {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      });
       res.end(JSON.stringify({ ok: false, error: "仅支持 GET 请求" }));
       return;
     }
     if (!isAllowedOrigin(req)) {
-      res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+      res.writeHead(403, {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      });
       res.end(JSON.stringify({ ok: false, error: "拒绝跨站访问" }));
       return;
     }
@@ -1551,13 +1802,18 @@ export function createDshLiveMonitor(ctx) {
       const payload = await buildPayload(sessionId);
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
       });
       res.end(JSON.stringify(payload));
     } catch (err) {
       writePluginLog("handleSnapshotRequest error", { error: String(err) });
       if (!res.headersSent) {
-        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.writeHead(500, {
+          "Content-Type": "application/json; charset=utf-8",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+        });
       }
       if (!res.writableEnded) {
         res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
@@ -1567,12 +1823,20 @@ export function createDshLiveMonitor(ctx) {
 
   const handleStreamRequest = async (req, res) => {
     if ((req.method || "GET").toUpperCase() !== "GET") {
-      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+      res.writeHead(405, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      });
       res.end("Method Not Allowed");
       return;
     }
     if (!isAllowedOrigin(req)) {
-      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.writeHead(403, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      });
       res.end("Forbidden");
       return;
     }
@@ -1583,6 +1847,7 @@ export function createDshLiveMonitor(ctx) {
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
@@ -1873,7 +2138,11 @@ export async function handleWorkspacePinsRequest(
   } = {},
 ) {
   const json = (status, body) => {
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(JSON.stringify(body));
   };
   if (!isAllowedOrigin(req)) {
@@ -1891,33 +2160,11 @@ export async function handleWorkspacePinsRequest(
   if (method !== "POST") {
     return json(405, { ok: false, error: "仅支持 GET / POST 请求" });
   }
-  let rawBody = "";
-  try {
-    rawBody = await new Promise((resolveBody, rejectBody) => {
-      const chunks = [];
-      let total = 0;
-      req.on("data", (chunk) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
-        total += buf.length;
-        if (total > 32 * 1024) {
-          rejectBody(new Error("请求体过大"));
-          try { req.destroy(); } catch {}
-          return;
-        }
-        chunks.push(buf);
-      });
-      req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
-      req.on("error", rejectBody);
-    });
-  } catch (err) {
-    return json(400, { ok: false, error: err instanceof Error ? err.message : "读取请求失败" });
-  }
-
   let parsed = {};
   try {
-    parsed = rawBody.trim() ? JSON.parse(rawBody) : {};
-  } catch {
-    return json(400, { ok: false, error: "无效的 JSON 请求体" });
+    parsed = await readBoundedJsonBody(req, 32 * 1024);
+  } catch (err) {
+    return json(err?.status || 400, { ok: false, error: err instanceof Error ? err.message : "读取请求失败" });
   }
 
   const action = typeof parsed.action === "string" && parsed.action.trim() ? parsed.action.trim().toLowerCase() : "toggle";
@@ -2318,7 +2565,11 @@ export function createSessionAutoPinController({
 
 export async function handleAutoPinsRequest(req, res, { controller = null } = {}) {
   const json = (status, body) => {
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(JSON.stringify(body));
   };
   if (!isAllowedOrigin(req)) {
@@ -2336,33 +2587,11 @@ export async function handleAutoPinsRequest(req, res, { controller = null } = {}
     return json(405, { ok: false, error: "仅支持 GET / POST 请求" });
   }
 
-  let rawBody = "";
-  try {
-    rawBody = await new Promise((resolveBody, rejectBody) => {
-      const chunks = [];
-      let total = 0;
-      req.on("data", (chunk) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
-        total += buf.length;
-        if (total > 16 * 1024) {
-          rejectBody(new Error("请求体过大"));
-          try { req.destroy(); } catch {}
-          return;
-        }
-        chunks.push(buf);
-      });
-      req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
-      req.on("error", rejectBody);
-    });
-  } catch (err) {
-    return json(400, { ok: false, error: err instanceof Error ? err.message : "读取请求失败" });
-  }
-
   let parsed = {};
   try {
-    parsed = rawBody.trim() ? JSON.parse(rawBody) : {};
-  } catch {
-    return json(400, { ok: false, error: "无效的 JSON 请求体" });
+    parsed = await readBoundedJsonBody(req, 16 * 1024);
+  } catch (err) {
+    return json(err?.status || 400, { ok: false, error: err instanceof Error ? err.message : "读取请求失败" });
   }
 
   const action = String(parsed.action || "").trim().toLowerCase();
@@ -2401,7 +2630,11 @@ export async function handleComposerDiagRequest(
   { logFile = join(homedir(), ".dsh", "logs", "composer-blackbox.ndjson") } = {},
 ) {
   const json = (status, body) => {
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
     res.end(JSON.stringify(body));
   };
   if (!isAllowedOrigin(req)) {
@@ -2481,6 +2714,7 @@ export function guardDshRouteHandler(connection, handler) {
     if (rejection !== undefined) {
       res.writeHead(rejection, {
         "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
       });
       res.end(rejection === 401 ? "unauthorized" : "forbidden");
