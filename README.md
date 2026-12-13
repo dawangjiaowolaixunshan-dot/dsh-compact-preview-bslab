@@ -1,7 +1,10 @@
-# dsh-finder-reveal
+# DSH Workspace & Sidebar Power-Pack (`dsh-finder-reveal` v1.3.0)
 
-> **DeepSeek Harness (DSH) 桌面端效率增强全家桶插件** — 零核心侵入，官方升级不丢失。  
-> **All-in-one desktop power-pack for DeepSeek Harness** — zero core patches, survives official upgrades.
+> **简体中文** | [English](./README.en.md)
+>
+> **DeepSeek Harness (DSH) & DSH Go 桌面效率与侧栏增强全家桶** — 侧栏项目置顶与 AI 完工自动置顶、实时施工进度直播、65% 智能自动压缩、热重载 HTML 纠错画布、零依赖 3D（STL/3MF）流形预览、Finder 访达与 ZIP 转发、宽表卡片与手机端原生联动。零核心侵入，官方升级不丢失。
+>
+> **All-in-one Workspace, Sidebar, Preview & Auto-Compact Power-Pack for DeepSeek Harness & DSH Go** — auto-pin finished/approval threads, live task progress, HTML live-reload error canvas, 3D STL/3MF preview, 65% auto `/compact`, Finder reveal & ZIP export.
 
 ---
 
@@ -9,6 +12,8 @@
 
 | 模块 | 解决的痛点 | 核心能力 |
 | :--- | :--- | :--- |
+| **侧栏项目置顶 & AI 完工自动置顶（v1.3.0）** | 并发开十几个会话，AI 跑完或等你审批时找不到在哪条线程 | 悬停图钉/右键/ `/pin` 持久化置顶常用项目；**AI 回复完成或等待审批时自动浮至侧栏最顶**，你一回复自动归位（保护手动置顶，支持 `/autopin`） |
+| **DSH Go 手机端原生协议联动（v1.3.0）** | 出门用手机端看不到电脑端实时进度、也没法一键压缩或起标题 | 原生接入 DSH Go 插件协议 v1，手机端直接展示实时进度状态条、一键压缩/起标题按钮与快捷工具面板 |
 | **DSH 实时进度（施工直播）** | 长任务黑盒等待、多会话并行难追踪 | 原生右侧栏 + 底部一键抽屉、步骤清单/智能估步、**预计剩余时间（ETA）倒计时**、产物路径一键访达定位、多会话绝不串台 |
 | **底栏一键压缩 & 65% 自动压缩** | 反复手敲斜杠命令、上下文膨胀拖慢速度 | 原生底栏 `⚡ 压缩`、`自动压缩:开/关`（65% 黄金甜点区 + 底层托管自动退让）、`计划 / 目标 / 文档 / 实时进度` 一键直达与 `▾/▸` 折叠 |
 | **热重载 HTML 纠错画布** | 前端改一版手动刷一次、报错还得手动复制堆栈 | 92vh 全高画布 + SSE 文件变更热重载 + 自动注入 JS/Promise 报错捕获桥 + **「一键带堆栈发给模型修复」** + 单文件下载 |
@@ -107,7 +112,7 @@ npm test
 ## 安全说明 / Security
 
 - **强制连接准入校验**：全部后端 HTTP 路由（`/plugins/finder-reveal/open`、`/view`、`/zip`、`/watch`、`/mesh-inspect`、`/diag/composer`、`/live`、`/live/stream`）均强制接入 DSH 宿主连接准入层（`connection.requestRejection(req)` / `connection.admit(req)`）；若宿主缺少 `connection` 服务则拒绝挂载，未认证或跨站请求直接返回 `401` / `403`；
-- **最小权限预览白名单**：`/view` 与 `/mesh-inspect` 仅放行白名单媒体/网页/3D 网格扩展名，不对外暴露任意源码、文本或密钥文件读取。
+- **最小权限预览白名单与沙箱隔离**：`/view` 与 `/mesh-inspect` 仅放行白名单媒体/网页/3D 网格扩展名，不对外暴露任意源码、文本或密钥文件读取；预览 `iframe` 已移除同源权限并强校验 `postMessage` 来源，SVG 预览附带严格 CSP 沙箱，彻底杜绝同源 XSS。
 
 ---
 
