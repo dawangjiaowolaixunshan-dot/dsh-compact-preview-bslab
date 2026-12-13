@@ -1952,6 +1952,7 @@ export async function handleWorkspacePinsRequest(
 const DEFAULT_AUTO_PINNED_SESSIONS_FILE = join(homedir(), ".dsh", "storages", "auto-pinned-sessions.json");
 const QUESTION_TOOL_RE = /^(?:ask_user_question|ask_question|request_user_input|exit_plan_mode|user_question)$/i;
 const CANCELLED_TURN_REASONS = new Set(["cancelled", "canceled", "aborted", "interrupted", "user_cancelled", "user_aborted"]);
+let autoPinWriteSeq = 0;
 
 export function readAutoPinnedSessionsState(storeFile = DEFAULT_AUTO_PINNED_SESSIONS_FILE, defaultEnabled = true) {
   try {
@@ -1998,7 +1999,7 @@ export function writeAutoPinnedSessionsState(state, storeFile = DEFAULT_AUTO_PIN
     updatedAt: new Date().toISOString(),
   };
   mkdirSync(dirname(storeFile), { recursive: true });
-  const tmpFile = `${storeFile}.tmp.${process.pid}.${Date.now()}`;
+  const tmpFile = `${storeFile}.tmp.${process.pid}.${Date.now()}.${++autoPinWriteSeq}`;
   writeFileSync(tmpFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   renameSync(tmpFile, storeFile);
   return { enabled: payload.enabled, entries: cleanEntries };
@@ -2047,9 +2048,26 @@ export function createSessionAutoPinController({
 } = {}) {
   let state = readAutoPinnedSessionsState(storeFile, defaultEnabled);
   let queue = Promise.resolve();
+  const inFlightSidCounts = new Map();
 
-  const enqueue = (fn) => {
-    const task = queue.then(fn, fn);
+  const retainSid = (sid) => {
+    if (!sid) return;
+    inFlightSidCounts.set(sid, (inFlightSidCounts.get(sid) || 0) + 1);
+  };
+  const releaseSid = (sid) => {
+    if (!sid) return;
+    const next = (inFlightSidCounts.get(sid) || 0) - 1;
+    if (next <= 0) inFlightSidCounts.delete(sid);
+    else inFlightSidCounts.set(sid, next);
+  };
+  const hasRegistryPinnedSet = (registry) =>
+    Boolean(registry && "pinnedSessionIds" in registry && registry.pinnedSessionIds != null);
+
+  const enqueue = (fn, sid = "") => {
+    retainSid(sid);
+    const task = queue.then(fn, fn).finally(() => {
+      releaseSid(sid);
+    });
     queue = task.catch(() => {});
     return task;
   };
@@ -2068,17 +2086,19 @@ export function createSessionAutoPinController({
   const reconcileWithRegistry = () => {
     const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
     if (!registry) return false;
-    const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
+    const hasPinnedProp = hasRegistryPinnedSet(registry);
+    const pinnedNow = hasPinnedProp ? readRegistryIdSet(registry, "pinnedSessionIds") : new Set();
     const archivedNow = readRegistryIdSet(registry, "archivedSessionIds");
     let changed = false;
     for (const [sid, meta] of Object.entries(state.entries)) {
+      if (inFlightSidCounts.has(sid)) continue;
       if (archivedNow.has(sid)) {
         delete state.entries[sid];
         changed = true;
         continue;
       }
       // 若用户手动点击图钉取消了本由提醒机制自动置顶的会话，尊重用户意愿并清理状态，绝不反复顶回
-      if (meta.autoPinned && pinnedNow.size >= 0 && !pinnedNow.has(sid)) {
+      if (meta.autoPinned && hasPinnedProp && !pinnedNow.has(sid)) {
         delete state.entries[sid];
         changed = true;
       }
@@ -2099,10 +2119,11 @@ export function createSessionAutoPinController({
     };
   };
 
-  const markNeedsAttention = (sessionId, reason = "turn_end") =>
-    enqueue(async () => {
-      const sid = String(sessionId || "").trim();
-      if (!sid || !state.enabled) return { ok: false, skipped: "disabled" };
+  const markNeedsAttention = (sessionId, reason = "turn_end") => {
+    const sid = String(sessionId || "").trim();
+    if (!sid) return Promise.resolve({ ok: false, skipped: "empty" });
+    return enqueue(async () => {
+      if (!state.enabled) return { ok: false, skipped: "disabled" };
       const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
       if (!registry || typeof registry.pinSession !== "function") {
         return { ok: false, skipped: "no_registry" };
@@ -2111,7 +2132,8 @@ export function createSessionAutoPinController({
         return { ok: false, skipped: "ineligible" };
       }
 
-      const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
+      const hasPinnedProp = hasRegistryPinnedSet(registry);
+      const pinnedNow = hasPinnedProp ? readRegistryIdSet(registry, "pinnedSessionIds") : new Set();
       const prev = state.entries[sid] || null;
       const nowIso = new Date().toISOString();
 
@@ -2148,12 +2170,13 @@ export function createSessionAutoPinController({
       persistAndNotify();
       writePluginLog("auto-pin elevated session to top", { sessionId: sid, reason });
       return { ok: true, sessionId: sid, autoPinned: true, reason };
-    });
+    }, sid);
+  };
 
-  const clearAttention = (sessionId, { onlyIfReason = "" } = {}) =>
-    enqueue(async () => {
-      const sid = String(sessionId || "").trim();
-      if (!sid) return { ok: false, skipped: "empty" };
+  const clearAttention = (sessionId, { onlyIfReason = "" } = {}) => {
+    const sid = String(sessionId || "").trim();
+    if (!sid) return Promise.resolve({ ok: false, skipped: "empty" });
+    return enqueue(async () => {
       const prev = state.entries[sid];
       if (!prev) return { ok: false, skipped: "not_tracked" };
       if (onlyIfReason && prev.reason !== onlyIfReason) {
@@ -2166,8 +2189,9 @@ export function createSessionAutoPinController({
       let unpinned = false;
       const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
       if (prev.autoPinned && registry && typeof registry.unpinSession === "function") {
-        const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
-        if (pinnedNow.size === 0 || pinnedNow.has(sid)) {
+        const hasPinnedProp = hasRegistryPinnedSet(registry);
+        const pinnedNow = hasPinnedProp ? readRegistryIdSet(registry, "pinnedSessionIds") : new Set();
+        if (!hasPinnedProp || pinnedNow.has(sid)) {
           try {
             await registry.unpinSession(sid);
             unpinned = true;
@@ -2181,19 +2205,21 @@ export function createSessionAutoPinController({
       }
       writePluginLog("auto-pin cleared attention", { sessionId: sid, wasAutoPinned: prev.autoPinned, unpinned });
       return { ok: true, sessionId: sid, unpinned };
-    });
+    }, sid);
+  };
 
   const clearAllAutoPins = () =>
     enqueue(async () => {
       const registry = typeof getWorkspaceRegistry === "function" ? getWorkspaceRegistry() : null;
-      const pinnedNow = readRegistryIdSet(registry, "pinnedSessionIds");
+      const hasPinnedProp = hasRegistryPinnedSet(registry);
+      const pinnedNow = hasPinnedProp ? readRegistryIdSet(registry, "pinnedSessionIds") : new Set();
       const allSids = Object.keys(state.entries);
       let unpinnedCount = 0;
       for (const sid of allSids) {
         const meta = state.entries[sid];
         delete state.entries[sid];
         if (meta?.autoPinned && registry && typeof registry.unpinSession === "function") {
-          if (pinnedNow.size === 0 || pinnedNow.has(sid)) {
+          if (!hasPinnedProp || pinnedNow.has(sid)) {
             try {
               await registry.unpinSession(sid);
               unpinnedCount += 1;
@@ -2214,10 +2240,11 @@ export function createSessionAutoPinController({
 
   const attachEvents = (ctx) => {
     const disposers = [];
+    let detached = false;
     if (typeof ctx?.on !== "function") return () => {};
 
     const offSession = ctx.on("session/event", (sessionOrId, event) => {
-      if (!sessionOrId || !event) return;
+      if (detached || !sessionOrId || !event) return;
       const sid =
         typeof sessionOrId === "string"
           ? sessionOrId.trim()
@@ -2237,9 +2264,7 @@ export function createSessionAutoPinController({
         return;
       }
       if (type === "tool/result") {
-        if (state.entries[sid]?.reason === "question") {
-          void clearAttention(sid, { onlyIfReason: "question" });
-        }
+        void clearAttention(sid, { onlyIfReason: "question" });
         return;
       }
       if (type === "turn/end") {
@@ -2253,6 +2278,7 @@ export function createSessionAutoPinController({
 
     // 透明旁路监听权限审批瀑布流：弹审批卡立刻置顶，放行/拒绝结束后自动撤销
     const offApproval = ctx.on("approval/request", (request, next) => {
+      if (detached) return typeof next === "function" ? next() : undefined;
       const sid = String(request?.agent?.session?.id ?? request?.sessionId ?? "").trim();
       if (sid) {
         void markNeedsAttention(sid, "approval");
@@ -2260,7 +2286,9 @@ export function createSessionAutoPinController({
       const res = typeof next === "function" ? next() : undefined;
       if (sid && res && typeof res.finally === "function") {
         res.finally(() => {
-          void clearAttention(sid, { onlyIfReason: "approval" });
+          if (!detached) {
+            void clearAttention(sid, { onlyIfReason: "approval" });
+          }
         });
       }
       return res;
@@ -2268,6 +2296,7 @@ export function createSessionAutoPinController({
     if (typeof offApproval === "function") disposers.push(offApproval);
 
     return () => {
+      detached = true;
       for (const d of disposers) {
         try {
           d();
@@ -2651,6 +2680,10 @@ export function apply(ctx, config = {}) {
 
       const st = sessionState.get(sid) || { titledAtTurn: 0, inFlight: false };
       if (st.inFlight) return;
+      if (!sessionState.has(sid) && sessionState.size >= 500) {
+        const oldestKey = sessionState.keys().next().value;
+        if (oldestKey !== undefined) sessionState.delete(oldestKey);
+      }
 
       const snippet = extractSessionDialogSnippet(session);
       if (!snippet.userText && !snippet.assistantText) return;

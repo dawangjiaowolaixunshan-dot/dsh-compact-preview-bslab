@@ -1404,9 +1404,12 @@ table[data-dfr-table="1"] code {
       bar.appendChild(mkBtn("侧视", () => setView(Math.PI / 2, 0)));
       bar.appendChild(mkBtn("顶视", () => setView(0, Math.PI / 2)));
 
+      let disposed = false;
+      const abortCtrl = typeof AbortController === "function" ? new AbortController() : null;
+
       canvas.addEventListener("pointerdown", (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; canvas.style.cursor = "grabbing"; });
       const onMove = (e) => {
-        if (!dragging) return;
+        if (!dragging || disposed) return;
         yaw += (e.clientX - lastX) * 0.01;
         pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch + (e.clientY - lastY) * 0.01));
         lastX = e.clientX;
@@ -1415,6 +1418,7 @@ table[data-dfr-table="1"] code {
       };
       const onUp = () => { dragging = false; canvas.style.cursor = "grab"; };
       const onWheel = (e) => {
+        if (disposed) return;
         e.preventDefault();
         zoom = Math.max(0.25, Math.min(5, zoom * (e.deltaY > 0 ? 0.9 : 1.1)));
         draw();
@@ -1423,9 +1427,13 @@ table[data-dfr-table="1"] code {
       window.addEventListener("pointerup", onUp);
       canvas.addEventListener("wheel", onWheel, { passive: false });
 
-      fetch(`${getApiOrigin()}/plugins/finder-reveal/mesh-inspect?path=${encodeURIComponent(filePath)}`, { cache: "no-store" })
+      fetch(`${getApiOrigin()}/plugins/finder-reveal/mesh-inspect?path=${encodeURIComponent(filePath)}`, {
+        cache: "no-store",
+        ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
+      })
         .then((r) => r.json())
         .then((data) => {
+          if (disposed) return;
           if (!data?.ok) {
             statusEl.textContent = `❌ 3D 解析失败：${data?.error || "未知错误"}`;
             return;
@@ -1441,12 +1449,16 @@ table[data-dfr-table="1"] code {
           draw();
         })
         .catch((err) => {
+          if (disposed || err?.name === "AbortError") return;
           statusEl.textContent = `❌ 3D 预览加载失败：${String(err)}`;
         });
 
       return () => {
+        disposed = true;
+        try { abortCtrl?.abort(); } catch {}
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        canvas.removeEventListener("wheel", onWheel);
       };
     }
 
@@ -1766,29 +1778,141 @@ table[data-dfr-table="1"] code {
       return wrap;
     }
 
-    function hideDshBriefBlocks() {
+    const DSH_BRIEF_BLOCK_RE = /^(?:<!--\s*dsh-brief\b[\s\S]*-->|<dsh-brief\b[\s\S]*<\/dsh-brief>)$/i;
+
+    function isInsideBriefExemptContext(el) {
+      if (!el || typeof el.closest !== "function") return false;
+      if (el.closest(`pre, code, kbd, samp, textarea, #${MODAL_ID}, #${RADAR_DRAWER_ID}`)) {
+        return true;
+      }
+      if (el.tagName === "P" && typeof el.querySelector === "function") {
+        const codeChild = el.querySelector("code, pre, kbd, samp");
+        if (codeChild) {
+          const ownText = (el.textContent || "").trim();
+          const codeText = (codeChild.textContent || "").trim();
+          if (ownText && ownText === codeText) return true;
+        }
+      }
+      return false;
+    }
+
+    function setBriefHiddenState(el, hidden) {
+      if (!el) return;
+      if (hidden) {
+        if (el.style) el.style.display = "none";
+        el.setAttribute?.("aria-hidden", "true");
+        el.setAttribute?.("data-dsh-brief-hidden", "1");
+      } else if (el.getAttribute?.("data-dsh-brief-hidden") === "1") {
+        if (el.style) el.style.display = "";
+        el.removeAttribute?.("aria-hidden");
+        el.removeAttribute?.("data-dsh-brief-hidden");
+      }
+    }
+
+    function hideDshBriefBlocks(roots = null) {
       try {
-        document.querySelectorAll("dsh-brief").forEach((el) => {
-          if (el instanceof HTMLElement && el.style.display !== "none") {
-            el.style.display = "none";
+        const scopeRoots =
+          roots && typeof roots[Symbol.iterator] === "function"
+            ? Array.from(roots).filter(Boolean)
+            : typeof document !== "undefined"
+              ? [document]
+              : [];
+        if (scopeRoots.length === 0) return;
+
+        const seenBriefs = new Set();
+        const seenParagraphs = new Set();
+
+        for (const root of scopeRoots) {
+          if (!root) continue;
+          if (root.isConnected === false) continue;
+
+          if (root.tagName === "DSH-BRIEF") seenBriefs.add(root);
+          else if (root.tagName === "P") seenParagraphs.add(root);
+
+          if (typeof root.querySelectorAll === "function") {
+            const briefs = root.querySelectorAll("dsh-brief");
+            for (const el of briefs) seenBriefs.add(el);
+            const ps = root.querySelectorAll("p");
+            for (const el of ps) seenParagraphs.add(el);
           }
-        });
-        document.querySelectorAll("p, pre, code").forEach((el) => {
-          if (!(el instanceof HTMLElement) || el.dataset.dshBriefChecked === "1") return;
+        }
+
+        for (const el of seenBriefs) {
+          if (!el || el.nodeType !== 1) continue;
+          if (isInsideBriefExemptContext(el)) {
+            setBriefHiddenState(el, false);
+            continue;
+          }
+          setBriefHiddenState(el, true);
+        }
+
+        for (const el of seenParagraphs) {
+          if (!el || el.nodeType !== 1) continue;
           const txt = (el.textContent || "").trim();
-          if (!txt) return;
-          if (/^(?:<!--\s*dsh-brief\b[\s\S]*-->|<dsh-brief\b[\s\S]*<\/dsh-brief>)$/i.test(txt)) {
-            el.style.display = "none";
-            el.dataset.dshBriefChecked = "1";
+          const lenStr = String(txt.length);
+          const ds = el.dataset;
+          if (ds && ds.dshBriefLen === lenStr && ds.dshBriefDone === "1") continue;
+
+          if (isInsideBriefExemptContext(el)) {
+            setBriefHiddenState(el, false);
+            if (ds) {
+              ds.dshBriefLen = lenStr;
+              ds.dshBriefDone = "1";
+            }
+            continue;
           }
-        });
+
+          if (!txt) {
+            setBriefHiddenState(el, false);
+            continue;
+          }
+
+          if (DSH_BRIEF_BLOCK_RE.test(txt)) {
+            setBriefHiddenState(el, true);
+            if (ds) {
+              ds.dshBriefLen = lenStr;
+              ds.dshBriefDone = "1";
+            }
+          } else {
+            setBriefHiddenState(el, false);
+            if (ds) {
+              ds.dshBriefLen = lenStr;
+              // 若前缀仍可能是未闭合的流式 dsh-brief 块，暂不锁定 Done，待闭合标签流式到达后复查
+              const lower = txt.slice(0, 20).toLowerCase();
+              const maybePartial = lower.startsWith("<!--") || lower.startsWith("<dsh-brief");
+              ds.dshBriefDone = maybePartial ? "0" : "1";
+            }
+          }
+        }
       } catch {}
     }
 
-    function enhanceMarkdownTables() {
-      hideDshBriefBlocks();
-      const tables = document.querySelectorAll("table");
-      for (const table of tables) {
+    function enhanceMarkdownTables(roots = null) {
+      const scopeRoots =
+        roots && typeof roots[Symbol.iterator] === "function"
+          ? Array.from(roots).filter(Boolean)
+          : typeof document !== "undefined"
+            ? [document]
+            : [];
+      if (scopeRoots.length === 0) return;
+
+      hideDshBriefBlocks(scopeRoots);
+
+      const tableSet = new Set();
+      for (const root of scopeRoots) {
+        if (!root || root.isConnected === false) continue;
+        if (root.tagName === "TABLE") tableSet.add(root);
+        else if (typeof root.closest === "function") {
+          const ancestorTable = root.closest("table");
+          if (ancestorTable) tableSet.add(ancestorTable);
+        }
+        if (typeof root.querySelectorAll === "function") {
+          const found = root.querySelectorAll("table");
+          for (const t of found) tableSet.add(t);
+        }
+      }
+
+      for (const table of tableSet) {
         if (table.closest(`#${MODAL_ID}`)) continue;
         const firstRow = table.querySelector("thead tr, tr");
         if (!firstRow) continue;
@@ -2346,18 +2470,29 @@ table[data-dfr-table="1"] code {
         }, [visible, propSessionId]);
 
         const effectiveSessionId = selectedSessionId || pageSessionId || propSessionId || "";
+        const fetchSeqRef = useRef(0);
+        const fetchAbortRef = useRef(null);
 
         const fetchOnce = useCallback(async () => {
+          const seq = ++fetchSeqRef.current;
+          try { fetchAbortRef.current?.abort(); } catch {}
+          const abortCtrl = typeof AbortController === "function" ? new AbortController() : null;
+          fetchAbortRef.current = abortCtrl;
           try {
             const q = effectiveSessionId ? `?sessionId=${encodeURIComponent(effectiveSessionId)}` : "";
-            const res = await fetch(`${getApiOrigin()}/plugins/finder-reveal/live${q}`, { cache: "no-store" });
-            if (!res.ok) return;
+            const res = await fetch(`${getApiOrigin()}/plugins/finder-reveal/live${q}`, {
+              cache: "no-store",
+              ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
+            });
+            if (!res.ok || seq !== fetchSeqRef.current) return;
             const data = await res.json();
+            if (seq !== fetchSeqRef.current) return;
             if (data && data.ok) {
               setPayload(data);
               setConnState("live");
             }
-          } catch {
+          } catch (err) {
+            if (err?.name === "AbortError" || seq !== fetchSeqRef.current) return;
             setConnState("offline");
           }
         }, [effectiveSessionId]);
@@ -2392,6 +2527,9 @@ table[data-dfr-table="1"] code {
 
           return () => {
             closed = true;
+            fetchSeqRef.current += 1;
+            try { fetchAbortRef.current?.abort(); } catch {}
+            fetchAbortRef.current = null;
             if (es) {
               try {
                 es.close();
@@ -2984,8 +3122,12 @@ table[data-dfr-table="1"] code {
       let pageSid = detectCurrentPageSessionId();
       let selectedSid = pageSid;
       let es = null;
+      let drawerClosed = false;
+      let fetchSeq = 0;
+      let fetchAbort = null;
 
       const renderLatest = () => {
+        if (drawerClosed) return;
         if (latestData) {
           renderLiveDrawerDom(body, latestData, Date.now(), {
             selectedSessionId: selectedSid,
@@ -2999,10 +3141,20 @@ table[data-dfr-table="1"] code {
       };
 
       const fetchAndRender = async () => {
+        const seq = ++fetchSeq;
+        const targetSid = selectedSid;
+        try { fetchAbort?.abort(); } catch {}
+        const abortCtrl = typeof AbortController === "function" ? new AbortController() : null;
+        fetchAbort = abortCtrl;
         try {
-          const q = selectedSid ? `?sessionId=${encodeURIComponent(selectedSid)}` : "";
-          const res = await fetch(`${getApiOrigin()}/plugins/finder-reveal/live${q}`, { cache: "no-store" });
+          const q = targetSid ? `?sessionId=${encodeURIComponent(targetSid)}` : "";
+          const res = await fetch(`${getApiOrigin()}/plugins/finder-reveal/live${q}`, {
+            cache: "no-store",
+            ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
+          });
+          if (drawerClosed || seq !== fetchSeq || targetSid !== selectedSid) return;
           const data = await res.json();
+          if (drawerClosed || seq !== fetchSeq || targetSid !== selectedSid) return;
           if (data && data.ok) {
             latestData = data;
             renderLatest();
@@ -3011,6 +3163,7 @@ table[data-dfr-table="1"] code {
       };
 
       const connectStream = () => {
+        if (drawerClosed) return;
         if (es) {
           try {
             es.close();
@@ -3019,9 +3172,11 @@ table[data-dfr-table="1"] code {
         }
         void fetchAndRender();
         try {
-          const q = selectedSid ? `?sessionId=${encodeURIComponent(selectedSid)}` : "";
+          const streamSid = selectedSid;
+          const q = streamSid ? `?sessionId=${encodeURIComponent(streamSid)}` : "";
           es = new EventSource(`${getApiOrigin()}/plugins/finder-reveal/live/stream${q}`);
           es.addEventListener("snapshot", (ev) => {
+            if (drawerClosed || streamSid !== selectedSid) return;
             try {
               const parsed = JSON.parse(ev.data);
               if (parsed && parsed.ok) {
@@ -3055,6 +3210,7 @@ table[data-dfr-table="1"] code {
 
       connectStream();
       const syncActiveSession = () => {
+        if (drawerClosed) return false;
         const curPageSid = detectCurrentPageSessionId();
         if (curPageSid && curPageSid !== pageSid) {
           pageSid = curPageSid;
@@ -3073,6 +3229,7 @@ table[data-dfr-table="1"] code {
         }
       } catch {}
       const tickTimer = setInterval(() => {
+        if (drawerClosed || (typeof document !== "undefined" && document.hidden)) return;
         if (syncActiveSession()) return;
         const st = latestData?.current?.status;
         if (st === "running" || st === "streaming") {
@@ -3081,6 +3238,10 @@ table[data-dfr-table="1"] code {
       }, 1000);
 
       activeDrawerCleanup = () => {
+        drawerClosed = true;
+        fetchSeq += 1;
+        try { fetchAbort?.abort(); } catch {}
+        fetchAbort = null;
         clearInterval(tickTimer);
         if (typeof offBsSub === "function") {
           try {
@@ -3092,6 +3253,7 @@ table[data-dfr-table="1"] code {
             es.close();
           } catch {}
         }
+        es = null;
       };
     }
 
@@ -3799,10 +3961,13 @@ table[data-dfr-table="1"] code {
       win?.addEventListener?.("blur", onScrollOrResize);
 
       const cleanups = [];
+      let workspacesAttached = false;
       const attachWorkspaces = (ws) => {
-        if (!ws || workspacesSvc === ws) return;
+        if (disposed || !ws || workspacesAttached || workspacesSvc === ws) return;
+        workspacesAttached = true;
         workspacesSvc = ws;
         const handleSnapshot = () => {
+          if (disposed) return;
           const ids = getWorkspaceOrder();
           let hasNewWorkspace = false;
           if (lastKnownWorkspaceIds.size > 0) {
@@ -3832,6 +3997,7 @@ table[data-dfr-table="1"] code {
       } else if (typeof ctx?.inject === "function") {
         try {
           ctx.inject(["workspaces"], (sub) => {
+            if (disposed) return;
             attachWorkspaces(sub?.workspaces ?? sub?.get?.("workspaces"));
           });
         } catch {}
@@ -3839,7 +4005,7 @@ table[data-dfr-table="1"] code {
 
       let menuRegistered = false;
       const attachContextMenu = (contextMenus) => {
-        if (!contextMenus || typeof contextMenus.register !== "function" || menuRegistered) return;
+        if (disposed || !contextMenus || typeof contextMenus.register !== "function" || menuRegistered) return;
         menuRegistered = true;
         try {
           const offMenu = contextMenus.register({
@@ -3900,6 +4066,7 @@ table[data-dfr-table="1"] code {
       } else if (typeof ctx?.inject === "function") {
         try {
           ctx.inject(["contextMenus"], (sub) => {
+            if (disposed) return;
             attachContextMenu(sub?.contextMenus ?? sub?.get?.("contextMenus"));
           });
         } catch {}
@@ -3915,7 +4082,10 @@ table[data-dfr-table="1"] code {
         runPinAction,
         dispose: () => {
           disposed = true;
-          if (syncDomTimer) clearTimeout(syncDomTimer);
+          if (syncDomTimer) {
+            clearTimeout(syncDomTimer);
+            syncDomTimer = null;
+          }
           clearHoveredRow();
           rootDoc?.removeEventListener?.("pointermove", onPointerMove, true);
           rootDoc?.removeEventListener?.("scroll", onScrollOrResize, true);
@@ -3923,9 +4093,17 @@ table[data-dfr-table="1"] code {
           win?.removeEventListener?.("blur", onScrollOrResize);
           fabEl?.remove?.();
           fabEl = null;
+          if (typeof rootDoc?.querySelectorAll === "function") {
+            for (const row of rootDoc.querySelectorAll('[data-row-key^="workspace:"]')) {
+              row.removeAttribute?.("data-dfr-ws-pinned");
+              row.removeAttribute?.("data-dfr-ws-pinned-last");
+              row.removeAttribute?.("data-dfr-ws-hover");
+            }
+          }
           for (const fn of cleanups) {
             try { fn(); } catch {}
           }
+          cleanups.length = 0;
         },
       };
     }
@@ -3955,6 +4133,10 @@ table[data-dfr-table="1"] code {
       let fetchTimer = null;
       let pollTimer = null;
       let inFlight = false;
+      let needsResync = false;
+      let fetchSeq = 0;
+      let abortCtrl = null;
+      let workspacesAttached = false;
       const cleanups = [];
 
       const saveCache = (nextMap) => {
@@ -3991,6 +4173,7 @@ table[data-dfr-table="1"] code {
       };
 
       const scheduleSyncDom = () => {
+        if (disposed) return;
         if (syncDomTimer) clearTimeout(syncDomTimer);
         syncDomTimer = setTimeout(() => {
           syncDomTimer = null;
@@ -4016,16 +4199,34 @@ table[data-dfr-table="1"] code {
       };
 
       const refreshFromHost = async () => {
-        if (disposed || inFlight || !fetchImpl) return;
+        if (disposed || !fetchImpl) return;
+        if (inFlight) {
+          needsResync = true;
+          return;
+        }
         inFlight = true;
+        needsResync = false;
+        const seq = ++fetchSeq;
+        abortCtrl = typeof AbortController === "function" ? new AbortController() : null;
         try {
-          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/auto-pins`, { method: "GET" });
+          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/auto-pins`, {
+            method: "GET",
+            ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
+          });
+          if (disposed || seq !== fetchSeq) return;
           const data = await resp.json().catch(() => ({}));
-          if (!disposed && resp.ok && data?.ok) {
+          if (!disposed && seq === fetchSeq && resp.ok && data?.ok) {
             applyItems(data.items || {});
           }
         } catch {} finally {
-          inFlight = false;
+          if (seq === fetchSeq) {
+            inFlight = false;
+            abortCtrl = null;
+            if (needsResync && !disposed) {
+              needsResync = false;
+              scheduleRefresh(20);
+            }
+          }
         }
       };
 
@@ -4040,8 +4241,11 @@ table[data-dfr-table="1"] code {
 
       // 订阅官方 workspaces.list 变更：每次后端 pinSession / unpinSession 推送即毫秒级同步角标
       const attachWorkspaces = (ws) => {
-        if (!ws || typeof ws.list?.subscribe !== "function") return;
-        const unsub = ws.list.subscribe(() => scheduleRefresh(80));
+        if (disposed || workspacesAttached || !ws || typeof ws.list?.subscribe !== "function") return;
+        workspacesAttached = true;
+        const unsub = ws.list.subscribe(() => {
+          if (!disposed) scheduleRefresh(80);
+        });
         if (typeof unsub === "function") cleanups.push(unsub);
       };
       const directWs = ctx?.workspaces ?? ctx?.get?.("workspaces");
@@ -4050,13 +4254,14 @@ table[data-dfr-table="1"] code {
       } else if (typeof ctx?.inject === "function") {
         try {
           ctx.inject(["workspaces"], (sub) => {
+            if (disposed) return;
             attachWorkspaces(sub?.workspaces ?? sub?.get?.("workspaces"));
           });
         } catch {}
       }
 
       const onFocusOrVisible = () => {
-        if (rootDoc?.visibilityState === "hidden") return;
+        if (disposed || rootDoc?.visibilityState === "hidden") return;
         scheduleRefresh(60);
       };
       win?.addEventListener?.("focus", onFocusOrVisible);
@@ -4079,21 +4284,138 @@ table[data-dfr-table="1"] code {
         getItems: () => ({ ...itemsMap }),
         dispose: () => {
           disposed = true;
-          if (syncDomTimer) clearTimeout(syncDomTimer);
-          if (fetchTimer) clearTimeout(fetchTimer);
-          if (pollTimer) clearInterval(pollTimer);
+          fetchSeq += 1;
+          needsResync = false;
+          try { abortCtrl?.abort(); } catch {}
+          abortCtrl = null;
+          if (syncDomTimer) {
+            clearTimeout(syncDomTimer);
+            syncDomTimer = null;
+          }
+          if (fetchTimer) {
+            clearTimeout(fetchTimer);
+            fetchTimer = null;
+          }
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
           win?.removeEventListener?.("focus", onFocusOrVisible);
           rootDoc?.removeEventListener?.("visibilitychange", onFocusOrVisible);
+          if (typeof rootDoc?.querySelectorAll === "function") {
+            for (const row of rootDoc.querySelectorAll('[data-row-key^="session:"]')) {
+              row.removeAttribute?.("data-dfr-autopin");
+              row.removeAttribute?.("data-dfr-autopin-label");
+            }
+          }
           for (const fn of cleanups) {
             try { fn(); } catch {}
           }
+          cleanups.length = 0;
         },
       };
+    }
+
+    const PLUGIN_OWNED_SELECTOR = `#${MENU_ID}, #${MODAL_ID}, #${RADAR_DRAWER_ID}, #${TOAST_ID}, #${WS_PIN_FAB_ID}, #${RESCUE_BTN_ID}, .dfr-table-bar, .dfr-table-cards`;
+
+    function isPluginOwnedNode(node) {
+      if (!node) return false;
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      if (!el) return false;
+      if (typeof el.closest === "function" && el.closest(PLUGIN_OWNED_SELECTOR)) return true;
+      return false;
+    }
+
+    function elementMatchesOrContains(node, selector) {
+      if (!node || node.nodeType !== 1 || isPluginOwnedNode(node)) return false;
+      if (typeof node.matches === "function" && node.matches(selector)) return true;
+      if (typeof node.querySelector === "function" && node.querySelector(selector)) return true;
+      return false;
+    }
+
+    function classifyMutationBatch(mutations) {
+      let needTables = false;
+      let needHeal = false;
+      let needWsPins = false;
+      const tableRoots = new Set();
+
+      const addTableRoot = (node) => {
+        if (!node || isPluginOwnedNode(node)) return;
+        needTables = true;
+        tableRoots.add(node);
+      };
+
+      for (const m of mutations || []) {
+        if (!m) continue;
+        if (m.type === "attributes" && m.attributeName === "data-lc-surface") {
+          if (!isPluginOwnedNode(m.target)) needHeal = true;
+          continue;
+        }
+        const target = m.target;
+        if (target && isPluginOwnedNode(target)) continue;
+
+        const added = m.addedNodes || [];
+        const removed = m.removedNodes || [];
+        if (added.length === 0 && removed.length === 0 && m.type !== "characterData") continue;
+
+        let targetInTableOrBrief = false;
+        if (target && target.nodeType === 1 && typeof target.closest === "function") {
+          if (!target.closest("pre, code, kbd, samp, textarea")) {
+            const tableOrBrief = target.closest("table, dsh-brief, p");
+            if (tableOrBrief && !isPluginOwnedNode(tableOrBrief)) {
+              addTableRoot(tableOrBrief);
+              targetInTableOrBrief = true;
+            }
+          }
+          if (!needHeal && target.closest("[data-conversation-scroll], .lc-root, .lc-fleet")) {
+            needHeal = true;
+          }
+          if (!needWsPins && target.closest('[data-row-key^="workspace:"], [data-row-key^="session:"]')) {
+            needWsPins = true;
+          }
+        }
+
+        for (const node of added) {
+          if (!node) continue;
+          if (node.nodeType === 1) {
+            if (isPluginOwnedNode(node)) continue;
+            if (elementMatchesOrContains(node, "table, dsh-brief, p")) {
+              addTableRoot(node);
+            }
+            if (!needHeal && elementMatchesOrContains(node, "[data-conversation-scroll], .lc-root, .lc-fleet, [data-lc-surface]")) {
+              needHeal = true;
+            }
+            if (!needWsPins && elementMatchesOrContains(node, '[data-row-key^="workspace:"], [data-row-key^="session:"]')) {
+              needWsPins = true;
+            }
+          } else if (node.nodeType === 3 && !targetInTableOrBrief && target && target.nodeType === 1) {
+            const p = typeof target.closest === "function" ? target.closest("table, dsh-brief, p") : null;
+            if (p && !target.closest?.("pre, code, kbd, samp, textarea")) {
+              addTableRoot(p);
+            }
+          }
+        }
+
+        if (!needHeal || !needWsPins) {
+          for (const node of removed) {
+            if (!node || node.nodeType !== 1 || isPluginOwnedNode(node)) continue;
+            if (!needHeal && elementMatchesOrContains(node, "[data-conversation-scroll], .lc-root, .lc-fleet, [data-lc-surface]")) {
+              needHeal = true;
+            }
+            if (!needWsPins && elementMatchesOrContains(node, '[data-row-key^="workspace:"], [data-row-key^="session:"]')) {
+              needWsPins = true;
+            }
+          }
+        }
+      }
+
+      return { needTables, needHeal, needWsPins, tableRoots };
     }
 
     function apply(ctx) {
       if (typeof document === "undefined") return;
       const install = () => {
+        let disposed = false;
         if (!document.getElementById(STYLE_ID)) {
           const style = document.createElement("style");
           style.id = STYLE_ID;
@@ -4129,7 +4451,7 @@ table[data-dfr-table="1"] code {
         let disposeRadarSidebarTab = null;
         try {
           const mountRadarTab = (bs) => {
-            if (!bs || typeof bs.registerTab !== "function") return;
+            if (disposed || !bs || typeof bs.registerTab !== "function") return;
             runtimeBetterSidebar = bs;
             if (disposeRadarSidebarTab) return;
             const React = resolveReact();
@@ -4151,6 +4473,7 @@ table[data-dfr-table="1"] code {
             mountRadarTab(directBs);
           } else if (typeof ctx?.inject === "function") {
             ctx.inject(["betterSidebar"], (sub) => {
+              if (disposed) return;
               mountRadarTab(sub?.betterSidebar ?? sub?.get?.("betterSidebar"));
             });
           }
@@ -4243,26 +4566,74 @@ table[data-dfr-table="1"] code {
         };
 
         let tableTimer = null;
+        let tableRafId = null;
         let healTimer = null;
-        const scheduleEnhanceTables = () => {
-          if (tableTimer) clearTimeout(tableTimer);
-          tableTimer = setTimeout(() => {
-            tableTimer = null;
-            enhanceMarkdownTables();
-          }, 180);
+        let lastTableFlushAt = 0;
+        const pendingTableRoots = new Set();
+
+        const flushEnhanceTables = () => {
+          tableTimer = null;
+          tableRafId = null;
+          if (disposed) {
+            pendingTableRoots.clear();
+            return;
+          }
+          lastTableFlushAt = Date.now();
+          const roots = pendingTableRoots.size > 0 ? Array.from(pendingTableRoots) : [document];
+          pendingTableRoots.clear();
+          enhanceMarkdownTables(roots);
         };
+
+        const scheduleTableRaf = () => {
+          if (disposed || tableRafId !== null) return;
+          if (typeof window?.requestAnimationFrame === "function") {
+            tableRafId = window.requestAnimationFrame(flushEnhanceTables);
+          } else {
+            tableTimer = setTimeout(flushEnhanceTables, 16);
+          }
+        };
+
+        const scheduleEnhanceTables = (roots = null) => {
+          if (disposed) return;
+          if (roots && typeof roots[Symbol.iterator] === "function") {
+            for (const r of roots) {
+              if (!pendingTableRoots.has(document)) {
+                pendingTableRoots.add(r);
+              }
+            }
+            if (pendingTableRoots.size > 64) {
+              pendingTableRoots.clear();
+              pendingTableRoots.add(document);
+            }
+          } else {
+            pendingTableRoots.clear();
+            pendingTableRoots.add(document);
+          }
+          if (tableRafId !== null || tableTimer !== null) return;
+          const elapsed = Date.now() - lastTableFlushAt;
+          if (elapsed >= 180) {
+            scheduleTableRaf();
+          } else {
+            tableTimer = setTimeout(() => {
+              tableTimer = null;
+              scheduleTableRaf();
+            }, 180 - elapsed);
+          }
+        };
+
         const scheduleHealSurface = () => {
-          if (healTimer) clearTimeout(healTimer);
+          if (disposed || healTimer) return;
           healTimer = setTimeout(() => {
             healTimer = null;
-            healStaleContextSurface(document);
+            if (!disposed) healStaleContextSurface(document);
           }, 120);
         };
-        scheduleEnhanceTables();
+        scheduleEnhanceTables([document]);
         healStaleContextSurface(document);
         let consecutiveMissing = 0;
         let lastAutoReportAt = 0;
         const runComposerWatchdog = () => {
+          if (disposed || (typeof document !== "undefined" && document.hidden)) return;
           healStaleContextSurface(document);
           const health = inspectComposerHealth(document);
           if (health.missing) {
@@ -4332,20 +4703,9 @@ table[data-dfr-table="1"] code {
         }
         const tableObserver = typeof MutationObserver !== "undefined"
           ? new MutationObserver((mutations) => {
-              let needTables = false;
-              let needHeal = false;
-              let needWsPins = false;
-              for (const m of mutations) {
-                if (m.type === "attributes" && m.attributeName === "data-lc-surface") {
-                  needHeal = true;
-                } else if (m.addedNodes.length > 0 || m.removedNodes.length > 0 || m.type === "characterData") {
-                  needTables = true;
-                  needHeal = true;
-                  needWsPins = true;
-                }
-                if (needTables && needHeal && needWsPins) break;
-              }
-              if (needTables) scheduleEnhanceTables();
+              if (disposed) return;
+              const { needTables, needHeal, needWsPins, tableRoots } = classifyMutationBatch(mutations);
+              if (needTables) scheduleEnhanceTables(tableRoots);
               if (needHeal) scheduleHealSurface();
               if (needWsPins) {
                 workspacePinCtrl?.scheduleSyncDom?.();
@@ -4370,6 +4730,7 @@ table[data-dfr-table="1"] code {
         window.addEventListener("blur", dismissMenu);
 
         return () => {
+          disposed = true;
           if (window.__dshWorkspaceFileHandlerOwner === "dsh-finder-reveal") {
             delete window.__dshWorkspaceFileHandlerOwner;
           }
@@ -4377,8 +4738,15 @@ table[data-dfr-table="1"] code {
           dismissPreviewModal();
           dismissTaskRadarDrawer();
           dismissRescueButton();
+          if (tableRafId !== null && typeof window?.cancelAnimationFrame === "function") {
+            try { window.cancelAnimationFrame(tableRafId); } catch {}
+          }
+          tableRafId = null;
           if (tableTimer) clearTimeout(tableTimer);
+          tableTimer = null;
+          pendingTableRoots.clear();
           if (healTimer) clearTimeout(healTimer);
+          healTimer = null;
           clearInterval(healInterval);
           window.removeEventListener("error", onWindowError);
           window.removeEventListener("unhandledrejection", onUnhandledRejection);
@@ -4436,6 +4804,10 @@ table[data-dfr-table="1"] code {
     exports.createAutoCompactController = createAutoCompactController;
     exports.installWorkspacePinController = installWorkspacePinController;
     exports.installSessionAutoPinBadgeController = installSessionAutoPinBadgeController;
+    exports.hideDshBriefBlocks = hideDshBriefBlocks;
+    exports.enhanceMarkdownTables = enhanceMarkdownTables;
+    exports.classifyMutationBatch = classifyMutationBatch;
+    exports.isPluginOwnedNode = isPluginOwnedNode;
     return module.exports;
   },
 });

@@ -1519,4 +1519,298 @@ test("installSessionAutoPinBadgeController 在对话行无侵入打上待回/审
   assert.equal(r2.getAttribute("data-dfr-autopin"), "approval");
 
   ctrl.dispose();
+  assert.equal(r2.hasAttribute("data-dfr-autopin"), false, "dispose must clean up autopin badge attributes");
+  assert.equal(r2.hasAttribute("data-dfr-autopin-label"), false);
+});
+
+test("hideDshBriefBlocks 严格豁免 <pre>/<code> 代码块、支持流式补全并在复用时恢复", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  let registered = null;
+  const fakeWindow = {
+    __ModuleLoader__: { load(spec) { registered = spec; } },
+  };
+  new Function("window", "document", "console", src)(fakeWindow, undefined, console);
+  const mod = registered.factory(() => ({}));
+
+  const makeEl = (tag, text, { parent = null, ancestors = [], children = [] } = {}) => {
+    const attrs = new Map();
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      textContent: text,
+      style: { display: "" },
+      dataset: {},
+      isConnected: true,
+      parentElement: parent,
+      children,
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      hasAttribute: (k) => attrs.has(k),
+      removeAttribute: (k) => attrs.delete(k),
+      closest: (sel) => {
+        const parts = sel.split(",").map((s) => s.trim().toUpperCase());
+        for (const anc of [el, ...ancestors]) {
+          if (parts.includes(anc.tagName)) return anc;
+        }
+        return null;
+      },
+      querySelector: (sel) => {
+        const parts = sel.split(",").map((s) => s.trim().toUpperCase());
+        return children.find((c) => parts.includes(c.tagName)) || null;
+      },
+      querySelectorAll: () => [],
+    };
+    return el;
+  };
+
+  // 1. Markdown 代码块与行内代码中的 dsh-brief 示例必须完整保留、禁止隐藏
+  const preBlock = makeEl("pre", "");
+  const codeInPre = makeEl("code", "<!-- dsh-brief\n- 代码示例\n-->", { parent: preBlock, ancestors: [preBlock] });
+  const briefTagInPre = makeEl("dsh-brief", "示例", { parent: preBlock, ancestors: [preBlock] });
+  const inlineCode = makeEl("code", "<dsh-brief>示例</dsh-brief>");
+  const pWrappingCode = makeEl("p", "<dsh-brief>示例</dsh-brief>", { children: [inlineCode] });
+
+  // 2. 真正的隐藏注释段落 & <dsh-brief> 标签应隐藏且保留原 textContent
+  const realBriefTag = makeEl("dsh-brief", "- 真摘要");
+  const streamingBriefP = makeEl("p", "<!-- dsh-brief\n- 流式半截");
+  const normalP = makeEl("p", "正常回答正文");
+
+  const docRoot = {
+    isConnected: true,
+    querySelectorAll: (sel) => {
+      if (sel === "dsh-brief") return [briefTagInPre, realBriefTag];
+      if (sel === "p") return [pWrappingCode, streamingBriefP, normalP];
+      return [];
+    },
+  };
+
+  mod.hideDshBriefBlocks([docRoot]);
+
+  assert.equal(preBlock.style.display, "");
+  assert.equal(codeInPre.style.display, "");
+  assert.equal(briefTagInPre.style.display, "", "code/pre 内的 <dsh-brief> 不得被隐藏");
+  assert.equal(pWrappingCode.style.display, "", "仅包裹 <code> 的 <p> 示例不得被隐藏");
+  assert.equal(realBriefTag.style.display, "none");
+  assert.equal(realBriefTag.getAttribute("aria-hidden"), "true");
+  assert.equal(realBriefTag.textContent, "- 真摘要", "不得破坏原始拷贝文本");
+  assert.equal(normalP.style.display, "");
+  assert.equal(normalP.dataset.dshBriefDone, "1");
+
+  // 3. 流式未闭合前缀暂不锁死，补全闭合标签后应立刻隐藏
+  assert.equal(streamingBriefP.style.display, "");
+  assert.equal(streamingBriefP.dataset.dshBriefDone, "0");
+  streamingBriefP.textContent = "<!-- dsh-brief\n- 流式完成\n-->";
+  mod.hideDshBriefBlocks([docRoot]);
+  assert.equal(streamingBriefP.style.display, "none");
+  assert.equal(streamingBriefP.getAttribute("data-dsh-brief-hidden"), "1");
+
+  // 4. React DOM 复用该节点为普通正文时必须自动恢复显示
+  streamingBriefP.textContent = "已复用的普通段落";
+  mod.hideDshBriefBlocks([docRoot]);
+  assert.equal(streamingBriefP.style.display, "");
+  assert.equal(streamingBriefP.hasAttribute("data-dsh-brief-hidden"), false);
+});
+
+test("classifyMutationBatch 在流式输出时增量过滤，绝不因正文 token 或自有浮层触发全量扫描", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  let registered = null;
+  const fakeWindow = {
+    __ModuleLoader__: { load(spec) { registered = spec; } },
+  };
+  new Function("window", "document", "console", src)(fakeWindow, undefined, console);
+  const mod = registered.factory(() => ({}));
+
+  const selHas = (sel, token) =>
+    sel
+      .split(",")
+      .map((s) => s.trim())
+      .includes(token);
+  const mkNode = (tag, { matched = [], contained = [], ancestors = [] } = {}) => ({
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    closest: (sel) => {
+      for (const anc of ancestors) {
+        if (anc.matches?.(sel)) return anc;
+      }
+      return matched.some((m) => selHas(sel, m)) ? { tagName: tag.toUpperCase() } : null;
+    },
+    matches: (sel) => matched.some((m) => selHas(sel, m)),
+    querySelector: (sel) => (contained.some((c) => selHas(sel, c)) ? { nodeType: 1 } : null),
+  });
+
+  // 1. 自有浮层（#dfr-live-drawer）和流式纯 <span> token 不得触发任何全量扫描或侧边栏重算
+  const ownOverlayTarget = mkNode("div", { matched: ["#dfr-live-drawer"] });
+  const streamingSpanTarget = mkNode("div", { matched: ["[data-conversation-content]"] });
+  const streamingTokenSpan = mkNode("span");
+  const codeTarget = mkNode("code", { ancestors: [mkNode("pre", { matched: ["pre"] })] });
+
+  const batchIdle = mod.classifyMutationBatch([
+    { type: "childList", target: ownOverlayTarget, addedNodes: [mkNode("div")], removedNodes: [] },
+    { type: "childList", target: streamingSpanTarget, addedNodes: [streamingTokenSpan], removedNodes: [] },
+    { type: "childList", target: codeTarget, addedNodes: [{ nodeType: 3 }], removedNodes: [] },
+  ]);
+  assert.equal(batchIdle.needTables, false);
+  assert.equal(batchIdle.needHeal, false);
+  assert.equal(batchIdle.needWsPins, false);
+  assert.equal(batchIdle.tableRoots.size, 0);
+
+  // 2. 新增表格或侧边栏行时仅精准点亮对应通道与脏子树
+  const tableEl = mkNode("table", { matched: ["table"] });
+  const sessionRow = mkNode("div", { matched: ['[data-row-key^="session:"]'] });
+  const batchDirty = mod.classifyMutationBatch([
+    { type: "childList", target: streamingSpanTarget, addedNodes: [tableEl], removedNodes: [] },
+    { type: "childList", target: mkNode("div"), addedNodes: [sessionRow], removedNodes: [] },
+  ]);
+  assert.equal(batchDirty.needTables, true);
+  assert.equal(batchDirty.tableRoots.has(tableEl), true);
+  assert.equal(batchDirty.needWsPins, true);
+  assert.equal(batchDirty.needHeal, false);
+});
+
+test("createSessionAutoPinController 并发竞态防护: question->result 串行清理且 inFlight 不被 reconcile 误删", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const tmpDir = mkdtempSync(join(tmpdir(), "dfr-autopin-race-"));
+  const storeFile = join(tmpDir, "auto-pinned-sessions.json");
+
+  try {
+    const pinnedList = [];
+    let releasePin;
+    const registry = {
+      list: () => [{ id: "w1", sessionIds: ["s1"] }],
+      get pinnedSessionIds() { return [...pinnedList]; },
+      pinSession: async (sid) => {
+        await new Promise((res) => { releasePin = res; });
+        if (!pinnedList.includes(sid)) pinnedList.unshift(sid);
+      },
+      unpinSession: async (sid) => {
+        const i = pinnedList.indexOf(sid);
+        if (i >= 0) pinnedList.splice(i, 1);
+      },
+    };
+
+    const listeners = new Map();
+    const fakeCtx = {
+      on: (eventName, fn) => {
+        if (!listeners.has(eventName)) listeners.set(eventName, []);
+        listeners.get(eventName).push(fn);
+        return () => {};
+      },
+    };
+
+    const ctrl = createSessionAutoPinController({
+      getWorkspaceRegistry: () => registry,
+      storeFile,
+      defaultEnabled: true,
+    });
+    const detach = ctrl.attachEvents(fakeCtx);
+    const emit = (ev) => {
+      for (const fn of listeners.get("session/event") || []) fn({ id: "s1" }, ev);
+    };
+
+    // 1. 提问卡触发置顶，pinSession 正在异步执行中；立刻同步调用 reconcileWithRegistry() 不得破坏状态
+    emit({ type: "tool/call", data: { name: "ask_user_question" } });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ctrl.reconcileWithRegistry(), false, "inFlight 期间不得误删记录");
+
+    // 2. 在 pinSession 尚未完成前，tool/result 紧接着到达 -> 必须排队在置顶完成后自动撤销，不能因旧状态未写入而漏清
+    emit({ type: "tool/result", data: { name: "ask_user_question" } });
+    releasePin();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(pinnedList.includes("s1"), false, "question 结束后必须正确 unpin");
+    assert.equal(ctrl.getSnapshot().items["s1"], undefined);
+
+    // 3. 若 registry 未提供 pinnedSessionIds（为 undefined），reconcileWithRegistry 不得误删已跟踪的自动置顶
+    const registryWithoutPinnedProp = {
+      list: () => [{ id: "w1", sessionIds: ["s1"] }],
+      pinSession: async (sid) => { pinnedList.unshift(sid); },
+      unpinSession: async (sid) => {
+        const i = pinnedList.indexOf(sid);
+        if (i >= 0) pinnedList.splice(i, 1);
+      },
+    };
+    const ctrl2 = createSessionAutoPinController({
+      getWorkspaceRegistry: () => registryWithoutPinnedProp,
+      storeFile,
+    });
+    await ctrl2.markNeedsAttention("s1", "turn_end");
+    assert.equal(ctrl2.reconcileWithRegistry(), false);
+    assert.equal(ctrl2.getSnapshot().items["s1"]?.reason, "turn_end");
+
+    detach();
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("installSessionAutoPinBadgeController 并发刷新防丢更新且异步 inject 在卸载后不泄漏", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  let registered = null;
+  const fakeWindow = {
+    __ModuleLoader__: { load(spec) { registered = spec; } },
+    __DSH_BOOT__: { apiOrigin: "http://127.0.0.1:62564" },
+    location: { origin: "http://127.0.0.1:62564" },
+  };
+  new Function("window", "document", "console", src)(fakeWindow, undefined, console);
+  const mod = registered.factory(() => ({}));
+
+  let fetchCount = 0;
+  let releaseFirstFetch;
+  let secondFetchItems = { s1: { autoPinned: true, reason: "approval" } };
+  let injectCb = null;
+  let subscribedCount = 0;
+
+  const ctrl = mod.installSessionAutoPinBadgeController(
+    {
+      inject: (_deps, cb) => { injectCb = cb; },
+    },
+    {
+      document: {
+        visibilityState: "visible",
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      window: {
+        location: { origin: "http://127.0.0.1:62564" },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        localStorage: { getItem: () => null, setItem: () => {} },
+      },
+      fetch: async () => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          await new Promise((r) => { releaseFirstFetch = r; });
+          return { ok: true, status: 200, json: async () => ({ ok: true, items: {} }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, items: secondFetchItems }) };
+      },
+      pollIntervalMs: 0,
+    },
+  );
+
+  // 第 1 次请求在途时触发第 2 次刷新 -> 完成后必须自动补拉第 2 次最新快照
+  await new Promise((r) => setTimeout(r, 10));
+  void ctrl.refresh();
+  releaseFirstFetch();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(fetchCount, 2);
+  assert.equal(ctrl.getItems().s1?.reason, "approval");
+
+  // 卸载后再触发延迟的 ctx.inject 回调 -> 绝不再订阅 workspaces.list
+  ctrl.dispose();
+  injectCb?.({
+    workspaces: {
+      list: {
+        subscribe: () => {
+          subscribedCount += 1;
+          return () => {};
+        },
+      },
+    },
+  });
+  assert.equal(subscribedCount, 0, "已卸载控制器不得再响应延迟的 ctx.inject");
 });
