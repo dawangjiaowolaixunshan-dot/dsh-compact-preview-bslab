@@ -1,18 +1,18 @@
 {
-  "name": "dsh-finder-reveal",
+  "name": "dsh-compact-preview-bslab",
   "version": "1.3.0",
-  "description": "DeepSeek Harness (DSH) Workspace & Sidebar Power-Pack: auto-pin finished/approval threads, live task progress monitor, HTML live-reload error canvas, 3D STL/3MF preview, 65% auto /compact, Finder reveal & ZIP export, zero-scroll Markdown cards, and DSH Go mobile protocol.",
+  "description": "DeepSeek Harness (DSH) & DSH Go Context Compact, Preview & Sidebar Power-Pack (BSLab Suite): 65% auto /compact, live-reload HTML error canvas, 3D STL/3MF preview, 16 Office formats (Word/Excel/PPT) open, sidebar auto-pin, live progress monitor, Finder reveal & ZIP export.",
   "type": "module",
   "license": "MIT",
-  "author": "dawangjiaowolaixunshan-dot",
+  "author": "BSLab (dawangjiaowolaixunshan-dot) <https://bslab.cn>",
   "icon": "./assets/icon.svg",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dawangjiaowolaixunshan-dot/dsh-finder-reveal.git"
+    "url": "git+https://github.com/dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab.git"
   },
-  "homepage": "https://github.com/dawangjiaowolaixunshan-dot/dsh-finder-reveal#readme",
+  "homepage": "https://bslab.cn",
   "bugs": {
-    "url": "https://github.com/dawangjiaowolaixunshan-dot/dsh-finder-reveal/issues"
+    "url": "https://github.com/dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab/issues"
   },
   "main": "./index.js",
   "exports": {
@@ -152,6 +152,7 @@
     "markdown-table",
     "finder",
     "dsh-go",
-    "macos"
+    "macos",
+    "bslab"
   ]
 }

@@ -1,6 +1,8 @@
-# DSH Workspace & Sidebar Power-Pack (`dsh-finder-reveal` v1.3.0)
+# BSLab · DSH Compact, Preview & Sidebar Power-Pack (`dsh-compact-preview-bslab` v1.3.0)
 
-> [简体中文](./README.md) | **English**
+> [简体中文](./README.md) | **English** | Website: [bslab.cn](https://bslab.cn)
+>
+> *Renamed from `dsh-finder-reveal` to `dsh-compact-preview-bslab` as part of the BSLab DSH plugin suite; internal protocols and settings remain 100% compatible.*
 >
 > **All-in-one Workspace, Sidebar, Preview & Auto-Compact Power-Pack for DeepSeek Harness (DSH) & DSH Go** — zero core patches, survives official upgrades.
 
@@ -24,10 +26,10 @@
 
 ```bash
 # Install via npm (Recommended)
-dsh plugin add dsh-finder-reveal
+dsh plugin add dsh-compact-preview-bslab
 
 # Or install directly from GitHub
-dsh plugin add github:dawangjiaowolaixunshan-dot/dsh-finder-reveal
+dsh plugin add github:dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab
 ```
 
 Restart DSH Desktop once after installation.

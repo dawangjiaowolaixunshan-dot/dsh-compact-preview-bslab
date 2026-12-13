@@ -1,6 +1,8 @@
-# DSH Workspace & Sidebar Power-Pack (`dsh-finder-reveal` v1.3.0)
+# BSLab · DSH Compact, Preview & Sidebar Power-Pack (`dsh-compact-preview-bslab` v1.3.0)
 
-> **简体中文** | [English](./README.en.md)
+> **简体中文** | [English](./README.en.md) | 官网：[bslab.cn](https://bslab.cn)
+>
+> *原包名 `dsh-finder-reveal` 全新升级更名为 `dsh-compact-preview-bslab`（BSLab 系列插件）；内部协议与配置 100% 向下兼容。*
 >
 > **DeepSeek Harness (DSH) & DSH Go 桌面效率与侧栏增强全家桶** — 侧栏项目置顶与 AI 完工自动置顶、实时施工进度直播、65% 智能自动压缩、热重载 HTML 纠错画布、零依赖 3D（STL/3MF）流形预览、Finder 访达与 ZIP 转发、宽表卡片与手机端原生联动。零核心侵入，官方升级不丢失。
 >
@@ -71,13 +73,13 @@
 ### 通过 npm 安装（推荐）
 
 ```bash
-dsh plugin add dsh-finder-reveal
+dsh plugin add dsh-compact-preview-bslab
 ```
 
 ### 通过 GitHub 安装
 
 ```bash
-dsh plugin add github:dawangjiaowolaixunshan-dot/dsh-finder-reveal
+dsh plugin add github:dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab
 ```
 
 安装完成后重启一次 DSH 桌面端即可生效（仅更新前端时可直接刷新界面）。
@@ -122,9 +124,9 @@ npm test
 
 | 插件 | 核心定位 | 与本插件的协同方式 |
 | :--- | :--- | :--- |
-| **[dsh-finder-reveal](https://github.com/dawangjiaowolaixunshan-dot/dsh-finder-reveal)**（本插件） | 桌面端文件/预览/进度/排版全家桶 | 负责工作台文件拦截主权、实时施工直播、热重载 HTML、3D 体检、宽表卡片与 65% 自动压缩 |
-| **[dsh-go-effort](https://github.com/dawangjiaowolaixunshan-dot/dsh-go-effort)** | 双环 AI 余量、智能思考、免费网页双子星与远程维护 | 接管 `/compact` 命令桥接（零冲突）；底栏与本插件按钮并排无重叠；共享 `/md` 长文阅读与手机端 DSH Go 双端体验 |
-| **[dsh-banana-canvas](https://github.com/dawangjiaowolaixunshan-dot/dsh-banana-canvas)** | 五通道多引擎无限视觉与视频画布 | 图片产物自动交由 Banana 画布接管展开精修与图生视频；非图片产物（网页/视频/3D/办公文档）继续由本插件处理，互不抢占 |
+| **[dsh-compact-preview-bslab](https://github.com/dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab)**（本插件） | 上下文压缩、HTML/3D/音视频预览、侧栏置顶与办公文档直开全家桶 | 负责工作台文件拦截主权、实时施工直播、热重载 HTML、3D 体检、宽表卡片与 65% 上下文自动压缩 |
+| **[dsh-quota-gemini-bslab](https://github.com/dawangjiaowolaixunshan-dot/dsh-quota-gemini-bslab)** | 双环 AI 额度/用量、智能思考、免费双子星与远程控制 | 接管 `/compact` 命令桥接（零冲突）；底栏与本插件按钮并排无重叠；共享 `/md` 长文阅读与手机端 DSH Go 双端体验 |
+| **[dsh-image-video-canvas-bslab](https://github.com/dawangjiaowolaixunshan-dot/dsh-image-video-canvas-bslab)** | 五通道多引擎 AI 生图与视频无限画布 | 图片产物自动交由无限画布接管展开精修与图生视频；非图片产物（网页/视频/3D/办公文档）继续由本插件处理，互不抢占 |
 
 ## License
 
