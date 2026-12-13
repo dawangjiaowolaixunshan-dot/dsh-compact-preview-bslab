@@ -19,6 +19,7 @@ window.__ModuleLoader__.load({
     const AUTO_COMPACT_KEY = "dfr_auto_compact_v1";
     const COLLAPSED_KEY = "dfr_dock_collapsed_v1";
     const WS_PIN_CACHE_KEY = "dfr_pinned_workspaces_cache_v1";
+    const WS_ARCHIVE_CACHE_KEY = "dfr_archived_workspaces_cache_v1";
     const AUTO_PIN_CACHE_KEY = "dfr_auto_pin_sessions_cache_v1";
 
     const WEB_EXT_RE = /\.(?:html?|xhtml|svg)$/i;
@@ -801,10 +802,67 @@ table[data-dfr-table="1"] code {
   pointer-events: none;
   background: var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.22));
 }
+[data-row-key^="workspace:"][data-dfr-ws-archived="1"] {
+  position: relative;
+  opacity: 0.62;
+  background-color: color-mix(in srgb, rgba(148, 163, 184, 1) 5%, transparent);
+  box-shadow: inset 2.5px 0 0 rgba(148, 163, 184, 0.52);
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+[data-row-key^="workspace:"][data-dfr-ws-archived="1"]:hover,
+[data-row-key^="workspace:"][data-dfr-ws-archived="1"][data-dfr-ws-hover="1"] {
+  opacity: 0.96;
+  background-color: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}
+[data-row-key^="workspace:"][data-dfr-ws-archived="1"]::before {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background-color: var(--dsw-alias-label-tertiary, rgba(148, 163, 184, 0.9));
+  opacity: 0.72;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v12'/%3E%3Cpath d='m7 11 5 5 5-5'/%3E%3Cpath d='M5 20h14'/%3E%3C/svg%3E") no-repeat center / contain;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v12'/%3E%3Cpath d='m7 11 5 5 5-5'/%3E%3Cpath d='M5 20h14'/%3E%3C/svg%3E") no-repeat center / contain;
+  transition: opacity 0.12s ease;
+}
+[data-row-key^="workspace:"][data-dfr-ws-archived="1"]:hover::before,
+[data-row-key^="workspace:"][data-dfr-ws-archived="1"][data-dfr-ws-hover="1"]::before {
+  opacity: 0;
+}
+[data-row-key^="workspace:"][data-dfr-ws-archived-first="1"] {
+  margin-top: 8px;
+}
+[data-row-key^="workspace:"][data-dfr-ws-archived-first="1"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: -5px;
+  height: 1px;
+  pointer-events: none;
+  background: var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.24));
+}
 #${WS_PIN_FAB_ID} {
   position: fixed;
   z-index: 1050;
   display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+}
+#${WS_PIN_FAB_ID}[data-busy="1"] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+#${WS_PIN_FAB_ID} .dfr-ws-fab-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 22px;
@@ -818,22 +876,26 @@ table[data-dfr-table="1"] code {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
   transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
 }
-#${WS_PIN_FAB_ID}:hover {
+#${WS_PIN_FAB_ID} .dfr-ws-fab-btn:hover {
   background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.22));
   color: var(--dsw-alias-label-primary, #ffffff);
   transform: scale(1.06);
 }
-#${WS_PIN_FAB_ID}[data-pinned="1"] {
+#${WS_PIN_FAB_ID} .dfr-ws-fab-btn[data-pinned="1"] {
   color: var(--dsw-alias-state-business-primary, #4d6bfe);
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 40%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 14%, var(--dsw-specific-sidebar-fill, #1e1f24));
 }
-#${WS_PIN_FAB_ID}[data-pinned="1"]:hover {
+#${WS_PIN_FAB_ID} .dfr-ws-fab-btn[data-pinned="1"]:hover {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 24%, var(--dsw-specific-sidebar-fill, #1e1f24));
 }
-#${WS_PIN_FAB_ID}[data-busy="1"] {
-  opacity: 0.55;
-  pointer-events: none;
+#${WS_PIN_FAB_ID} .dfr-ws-fab-btn[data-archived="1"] {
+  color: #f59e0b;
+  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
+  background: color-mix(in srgb, #f59e0b 14%, var(--dsw-specific-sidebar-fill, #1e1f24));
+}
+#${WS_PIN_FAB_ID} .dfr-ws-fab-btn[data-archived="1"]:hover {
+  background: color-mix(in srgb, #f59e0b 24%, var(--dsw-specific-sidebar-fill, #1e1f24));
 }
 [data-row-key^="session:"][data-dfr-autopin] {
   position: relative;
@@ -3657,9 +3719,17 @@ table[data-dfr-table="1"] code {
       const apiBase = options.apiOrigin || getApiOrigin();
 
       let pinnedIds = [];
+      let archivedIds = [];
       try {
         const cached = JSON.parse(win?.localStorage?.getItem?.(WS_PIN_CACHE_KEY) || "[]");
         if (Array.isArray(cached)) pinnedIds = cached.filter((x) => typeof x === "string" && x.trim());
+      } catch {}
+      try {
+        const cachedArch = JSON.parse(win?.localStorage?.getItem?.(WS_ARCHIVE_CACHE_KEY) || "[]");
+        if (Array.isArray(cachedArch)) {
+          const pinSet = new Set(pinnedIds);
+          archivedIds = cachedArch.filter((x) => typeof x === "string" && x.trim() && !pinSet.has(x.trim()));
+        }
       } catch {}
 
       let workspacesSvc = null;
@@ -3670,6 +3740,8 @@ table[data-dfr-table="1"] code {
       let hoveredRow = null;
       let hoveredWorkspaceId = "";
       let fabEl = null;
+      let pinBtnEl = null;
+      let sinkBtnEl = null;
       let syncDomTimer = null;
 
       const menuListeners = new Set();
@@ -3688,27 +3760,37 @@ table[data-dfr-table="1"] code {
         }
       };
 
-      const saveLocalCache = (ids) => {
+      const saveLocalCache = (nextPinned, nextArchived) => {
         try {
-          win?.localStorage?.setItem?.(WS_PIN_CACHE_KEY, JSON.stringify(ids));
+          win?.localStorage?.setItem?.(WS_PIN_CACHE_KEY, JSON.stringify(nextPinned));
+          win?.localStorage?.setItem?.(WS_ARCHIVE_CACHE_KEY, JSON.stringify(nextArchived));
         } catch {}
       };
 
-      const setPinnedIds = (nextIds) => {
+      const normalizeIdList = (ids, exclude = null) => {
         const clean = [];
         const seen = new Set();
-        for (const raw of Array.isArray(nextIds) ? nextIds : []) {
+        for (const raw of Array.isArray(ids) ? ids : []) {
           const id = typeof raw === "string" ? raw.trim() : "";
           if (!id || seen.has(id)) continue;
+          if (exclude && exclude.has(id)) continue;
           seen.add(id);
           clean.push(id);
         }
-        const same = clean.length === pinnedIds.length && clean.every((v, i) => v === pinnedIds[i]);
-        pinnedIds = clean;
-        saveLocalCache(clean);
+        return clean;
+      };
+
+      const setWorkspacePinState = (nextPinnedIds, nextArchivedIds = archivedIds) => {
+        const cleanPinned = normalizeIdList(nextPinnedIds);
+        const cleanArchived = normalizeIdList(nextArchivedIds, new Set(cleanPinned));
+        const samePinned = cleanPinned.length === pinnedIds.length && cleanPinned.every((v, i) => v === pinnedIds[i]);
+        const sameArchived = cleanArchived.length === archivedIds.length && cleanArchived.every((v, i) => v === archivedIds[i]);
+        pinnedIds = cleanPinned;
+        archivedIds = cleanArchived;
+        saveLocalCache(cleanPinned, cleanArchived);
         syncPinnedRowAttributes();
         updateFabVisual();
-        if (!same) notifyPinChange();
+        if (!samePinned || !sameArchived) notifyPinChange();
       };
 
       const getWorkspaceOrder = () => {
@@ -3739,29 +3821,50 @@ table[data-dfr-table="1"] code {
         if (!rootDoc || typeof rootDoc.querySelectorAll !== "function") return;
         const rows = rootDoc.querySelectorAll('[data-row-key^="workspace:"]');
         const pinSet = new Set(pinnedIds);
+        const archSet = new Set(archivedIds);
         let lastPinnedRow = null;
-        let hasUnpinnedRow = false;
+        let hasNonPinnedRow = false;
+        let firstArchivedRow = null;
+        let hasNonArchivedRow = false;
         for (const row of rows) {
           const key = row.getAttribute?.("data-row-key") || "";
           const wsId = key.startsWith("workspace:") ? key.slice("workspace:".length).trim() : "";
           const isPinned = Boolean(wsId) && pinSet.has(wsId);
+          const isArchived = Boolean(wsId) && !isPinned && archSet.has(wsId);
           if (isPinned) {
             if (row.getAttribute?.("data-dfr-ws-pinned") !== "1") {
               row.setAttribute?.("data-dfr-ws-pinned", "1");
             }
             lastPinnedRow = row;
           } else {
-            if (wsId) hasUnpinnedRow = true;
+            if (wsId) hasNonPinnedRow = true;
             if (row.hasAttribute?.("data-dfr-ws-pinned")) {
               row.removeAttribute?.("data-dfr-ws-pinned");
+            }
+          }
+          if (isArchived) {
+            if (row.getAttribute?.("data-dfr-ws-archived") !== "1") {
+              row.setAttribute?.("data-dfr-ws-archived", "1");
+            }
+            if (!firstArchivedRow) firstArchivedRow = row;
+          } else {
+            if (wsId) hasNonArchivedRow = true;
+            if (row.hasAttribute?.("data-dfr-ws-archived")) {
+              row.removeAttribute?.("data-dfr-ws-archived");
             }
           }
           if (row.hasAttribute?.("data-dfr-ws-pinned-last")) {
             row.removeAttribute?.("data-dfr-ws-pinned-last");
           }
+          if (row.hasAttribute?.("data-dfr-ws-archived-first")) {
+            row.removeAttribute?.("data-dfr-ws-archived-first");
+          }
         }
-        if (lastPinnedRow && hasUnpinnedRow) {
+        if (lastPinnedRow && hasNonPinnedRow) {
           lastPinnedRow.setAttribute?.("data-dfr-ws-pinned-last", "1");
+        }
+        if (firstArchivedRow && hasNonArchivedRow) {
+          firstArchivedRow.setAttribute?.("data-dfr-ws-archived-first", "1");
         }
       };
 
@@ -3778,6 +3881,11 @@ table[data-dfr-table="1"] code {
           ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 3a1 1 0 0 1 .7.3l4 4a1 1 0 0 1-.44 1.66l-2.75.79-3.17 3.17.6 3.59a1 1 0 0 1-1.69.87L10 14.13 5.21 18.92a1 1 0 1 1-1.42-1.42L8.58 12.7 5.34 9.46a1 1 0 0 1 .87-1.69l3.59.6 3.17-3.17.79-2.75A1 1 0 0 1 14.7 1.7L16 3z"/></svg>'
           : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 
+      const sinkSvgMarkup = (isArchived) =>
+        isArchived
+          ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V8"/><path d="m7 13 5-5 5 5"/><path d="M5 4h14"/></svg>'
+          : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>';
+
       const clearHoveredRow = () => {
         if (hoveredRow?.hasAttribute?.("data-dfr-ws-hover")) {
           hoveredRow.removeAttribute("data-dfr-ws-hover");
@@ -3790,13 +3898,23 @@ table[data-dfr-table="1"] code {
       const updateFabVisual = () => {
         if (!fabEl || !hoveredWorkspaceId) return;
         const isPinned = pinnedIds.includes(hoveredWorkspaceId);
+        const isArchived = archivedIds.includes(hoveredWorkspaceId);
         const title = getWorkspaceTitle(hoveredWorkspaceId, hoveredRow);
-        fabEl.setAttribute("data-pinned", isPinned ? "1" : "0");
         fabEl.setAttribute("data-busy", busy ? "1" : "0");
-        const tip = isPinned ? `取消置顶「${title}」` : `一键置顶「${title}」`;
-        fabEl.title = tip;
-        fabEl.setAttribute("aria-label", tip);
-        fabEl.innerHTML = pinSvgMarkup(isPinned);
+        if (pinBtnEl) {
+          pinBtnEl.setAttribute("data-pinned", isPinned ? "1" : "0");
+          const pinTip = isPinned ? `取消置顶「${title}」` : `一键置顶「${title}」`;
+          pinBtnEl.title = pinTip;
+          pinBtnEl.setAttribute("aria-label", pinTip);
+          pinBtnEl.innerHTML = pinSvgMarkup(isPinned);
+        }
+        if (sinkBtnEl) {
+          sinkBtnEl.setAttribute("data-archived", isArchived ? "1" : "0");
+          const sinkTip = isArchived ? `取消封板「${title}」` : `封板沉底「${title}」`;
+          sinkBtnEl.title = sinkTip;
+          sinkBtnEl.setAttribute("aria-label", sinkTip);
+          sinkBtnEl.innerHTML = sinkSvgMarkup(isArchived);
+        }
       };
 
       const positionFabForRow = (row, workspaceId) => {
@@ -3813,18 +3931,19 @@ table[data-dfr-table="1"] code {
         hoveredWorkspaceId = workspaceId;
         row.setAttribute?.("data-dfr-ws-hover", "1");
 
-        const fabSize = 22;
-        let left = rowRect.right - 56 - fabSize;
+        const fabHeight = 22;
+        const fabWidth = 46;
+        let left = rowRect.right - 56 - fabWidth;
         const lastChild = row.lastElementChild;
         if (lastChild && typeof lastChild.getBoundingClientRect === "function" && lastChild.querySelector?.("button")) {
           const actRect = lastChild.getBoundingClientRect();
           if (actRect && actRect.width > 0) {
-            left = actRect.left - fabSize - 3;
+            left = actRect.left - fabWidth - 3;
           }
         }
         const minLeft = rowRect.left + 32;
-        if (left < minLeft) left = Math.max(rowRect.left + 4, rowRect.right - fabSize - 4);
-        const top = rowRect.top + (rowRect.height - fabSize) / 2;
+        if (left < minLeft) left = Math.max(rowRect.left + 4, rowRect.right - fabWidth - 4);
+        const top = rowRect.top + (rowRect.height - fabHeight) / 2;
 
         fabEl.style.left = `${Math.round(left)}px`;
         fabEl.style.top = `${Math.round(top)}px`;
@@ -3845,7 +3964,7 @@ table[data-dfr-table="1"] code {
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || !data?.ok) {
-            notify(`置顶操作失败：${data?.error || `HTTP ${resp.status}`}`);
+            notify(`项目排序操作失败：${data?.error || `HTTP ${resp.status}`}`);
             return null;
           }
           if (!data.appliedOnHost && Array.isArray(data.moves) && typeof workspacesSvc?.insertBefore === "function") {
@@ -3853,10 +3972,16 @@ table[data-dfr-table="1"] code {
               try { await workspacesSvc.insertBefore(m.id, m.beforeId); } catch {}
             }
           }
-          setPinnedIds(data.pinnedIds || []);
+          setWorkspacePinState(data.pinnedIds || [], Array.isArray(data.archivedIds) ? data.archivedIds : archivedIds);
           const title = displayTitle || data.title || getWorkspaceTitle(id, hoveredRow);
           if (action === "move-top") {
             notify(`已将「${title}」移到最顶`);
+          } else if (action === "move-bottom") {
+            notify(`已将「${title}」移到最底`);
+          } else if (action === "archive" || (action === "toggle-archive" && data.archived)) {
+            notify(`已封板沉底「${title}」`);
+          } else if (action === "unarchive" || (action === "toggle-archive" && !data.archived)) {
+            notify(`已取消封板「${title}」`);
           } else if (data.pinned) {
             notify(`已置顶项目「${title}」`);
           } else {
@@ -3865,7 +3990,7 @@ table[data-dfr-table="1"] code {
           clearHoveredRow();
           return data;
         } catch (err) {
-          notify(`置顶操作失败：${err instanceof Error ? err.message : String(err)}`);
+          notify(`项目排序操作失败：${err instanceof Error ? err.message : String(err)}`);
           return null;
         } finally {
           busy = false;
@@ -3874,13 +3999,17 @@ table[data-dfr-table="1"] code {
       };
 
       const reconcilePinnedOrderIfNeeded = async () => {
-        if (disposed || reconcileInFlight || !fetchImpl || pinnedIds.length === 0) return;
+        if (disposed || reconcileInFlight || !fetchImpl || (pinnedIds.length === 0 && archivedIds.length === 0)) return;
         const order = getWorkspaceOrder();
         if (order.length <= 1) return;
         const validPinned = pinnedIds.filter((id) => order.includes(id));
-        if (validPinned.length === 0) return;
+        const validPinnedSet = new Set(validPinned);
+        const validArchived = archivedIds.filter((id) => order.includes(id) && !validPinnedSet.has(id));
+        if (validPinned.length === 0 && validArchived.length === 0) return;
         const alreadyAtTop = validPinned.every((id, idx) => order[idx] === id);
-        if (alreadyAtTop) return;
+        const bottomStart = order.length - validArchived.length;
+        const alreadyAtBottom = validArchived.every((id, idx) => order[bottomStart + idx] === id);
+        if (alreadyAtTop && alreadyAtBottom) return;
         reconcileInFlight = true;
         try {
           const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, {
@@ -3895,7 +4024,12 @@ table[data-dfr-table="1"] code {
                 try { await workspacesSvc.insertBefore(m.id, m.beforeId); } catch {}
               }
             }
-            if (Array.isArray(data.pinnedIds)) setPinnedIds(data.pinnedIds);
+            if (Array.isArray(data.pinnedIds) || Array.isArray(data.archivedIds)) {
+              setWorkspacePinState(
+                Array.isArray(data.pinnedIds) ? data.pinnedIds : pinnedIds,
+                Array.isArray(data.archivedIds) ? data.archivedIds : archivedIds,
+              );
+            }
           }
         } catch {} finally {
           reconcileInFlight = false;
@@ -3908,7 +4042,7 @@ table[data-dfr-table="1"] code {
           const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, { method: "GET" });
           const data = await resp.json().catch(() => ({}));
           if (!disposed && resp.ok && data?.ok && Array.isArray(data.pinnedIds)) {
-            setPinnedIds(data.pinnedIds);
+            setWorkspacePinState(data.pinnedIds, Array.isArray(data.archivedIds) ? data.archivedIds : []);
             void reconcilePinnedOrderIfNeeded();
           }
         } catch {}
@@ -3916,20 +4050,47 @@ table[data-dfr-table="1"] code {
 
       if (rootDoc?.body && typeof rootDoc.createElement === "function") {
         rootDoc.getElementById?.(WS_PIN_FAB_ID)?.remove?.();
-        fabEl = rootDoc.createElement("button");
+        fabEl = rootDoc.createElement("div");
         fabEl.id = WS_PIN_FAB_ID;
-        fabEl.type = "button";
         fabEl.addEventListener?.("pointerdown", (e) => {
           e.preventDefault();
           e.stopPropagation();
         });
-        fabEl.addEventListener?.("click", (e) => {
+
+        pinBtnEl = rootDoc.createElement("button");
+        pinBtnEl.type = "button";
+        pinBtnEl.className = "dfr-ws-fab-btn";
+        pinBtnEl.setAttribute?.("data-dfr-ws-action", "pin");
+        pinBtnEl.addEventListener?.("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        pinBtnEl.addEventListener?.("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
           if (hoveredWorkspaceId) {
             void runPinAction(hoveredWorkspaceId, "toggle");
           }
         });
+
+        sinkBtnEl = rootDoc.createElement("button");
+        sinkBtnEl.type = "button";
+        sinkBtnEl.className = "dfr-ws-fab-btn";
+        sinkBtnEl.setAttribute?.("data-dfr-ws-action", "archive");
+        sinkBtnEl.addEventListener?.("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        sinkBtnEl.addEventListener?.("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (hoveredWorkspaceId) {
+            void runPinAction(hoveredWorkspaceId, "toggle-archive");
+          }
+        });
+
+        fabEl.appendChild?.(pinBtnEl);
+        fabEl.appendChild?.(sinkBtnEl);
         rootDoc.body.appendChild(fabEl);
       }
 
@@ -3981,7 +4142,7 @@ table[data-dfr-table="1"] code {
           }
           lastKnownWorkspaceIds = new Set(ids);
           scheduleSyncDom();
-          if (hasNewWorkspace && pinnedIds.length > 0) {
+          if (hasNewWorkspace && (pinnedIds.length > 0 || archivedIds.length > 0)) {
             void reconcilePinnedOrderIfNeeded();
           }
         };
@@ -4021,39 +4182,70 @@ table[data-dfr-table="1"] code {
             resolve: ({ workspaceId, displayTitle }) => {
               const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
               if (!id) return [];
-              const idx = pinnedIds.indexOf(id);
-              const isPinned = idx >= 0;
-              if (!isPinned) {
-                return [
-                  {
-                    id: "pin-workspace",
-                    label: "置顶项目",
-                    icon: { key: "workspace.pin" },
-                    run: () => {
-                      void runPinAction(id, "pin", displayTitle || "");
-                    },
-                  },
-                ];
-              }
+              const pinIdx = pinnedIds.indexOf(id);
+              const isPinned = pinIdx >= 0;
+              const archIdx = archivedIds.indexOf(id);
+              const isArchived = !isPinned && archIdx >= 0;
               const items = [];
-              if (idx > 0) {
+              if (!isPinned) {
                 items.push({
-                  id: "move-workspace-top",
-                  label: "移到最顶",
+                  id: "pin-workspace",
+                  label: "置顶项目",
                   icon: { key: "workspace.pin" },
                   run: () => {
-                    void runPinAction(id, "move-top", displayTitle || "");
+                    void runPinAction(id, "pin", displayTitle || "");
+                  },
+                });
+              } else {
+                if (pinIdx > 0) {
+                  items.push({
+                    id: "move-workspace-top",
+                    label: "移到最顶",
+                    icon: { key: "workspace.pin" },
+                    run: () => {
+                      void runPinAction(id, "move-top", displayTitle || "");
+                    },
+                  });
+                }
+                items.push({
+                  id: "unpin-workspace",
+                  label: "取消置顶",
+                  icon: { key: "workspace.unpin" },
+                  run: () => {
+                    void runPinAction(id, "unpin", displayTitle || "");
                   },
                 });
               }
-              items.push({
-                id: "unpin-workspace",
-                label: "取消置顶",
-                icon: { key: "workspace.unpin" },
-                run: () => {
-                  void runPinAction(id, "unpin", displayTitle || "");
-                },
-              });
+
+              if (!isArchived) {
+                items.push({
+                  id: "archive-workspace-bottom",
+                  label: "封板沉底",
+                  icon: { key: "workspace.archive" },
+                  run: () => {
+                    void runPinAction(id, "archive", displayTitle || "");
+                  },
+                });
+              } else {
+                if (archIdx < archivedIds.length - 1) {
+                  items.push({
+                    id: "move-workspace-bottom",
+                    label: "移到最底",
+                    icon: { key: "workspace.archive" },
+                    run: () => {
+                      void runPinAction(id, "move-bottom", displayTitle || "");
+                    },
+                  });
+                }
+                items.push({
+                  id: "unarchive-workspace",
+                  label: "取消封板",
+                  icon: { key: "workspace.unpin" },
+                  run: () => {
+                    void runPinAction(id, "unarchive", displayTitle || "");
+                  },
+                });
+              }
               return items;
             },
           });
@@ -4080,6 +4272,7 @@ table[data-dfr-table="1"] code {
         syncDom: syncPinnedRowAttributes,
         scheduleSyncDom,
         getPinnedIds: () => [...pinnedIds],
+        getArchivedIds: () => [...archivedIds],
         runPinAction,
         dispose: () => {
           disposed = true;
@@ -4094,10 +4287,14 @@ table[data-dfr-table="1"] code {
           win?.removeEventListener?.("blur", onScrollOrResize);
           fabEl?.remove?.();
           fabEl = null;
+          pinBtnEl = null;
+          sinkBtnEl = null;
           if (typeof rootDoc?.querySelectorAll === "function") {
             for (const row of rootDoc.querySelectorAll('[data-row-key^="workspace:"]')) {
               row.removeAttribute?.("data-dfr-ws-pinned");
               row.removeAttribute?.("data-dfr-ws-pinned-last");
+              row.removeAttribute?.("data-dfr-ws-archived");
+              row.removeAttribute?.("data-dfr-ws-archived-first");
               row.removeAttribute?.("data-dfr-ws-hover");
             }
           }

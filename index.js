@@ -1898,39 +1898,47 @@ export function createDshLiveMonitor(ctx) {
 
 const DEFAULT_PINNED_WORKSPACES_FILE = join(homedir(), ".dsh", "storages", "pinned-workspaces.json");
 
-export function readPinnedWorkspaceIds(storeFile = DEFAULT_PINNED_WORKSPACES_FILE) {
+function normalizeWorkspaceIdList(list, excludeSet = null) {
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(list) ? list : []) {
+    const id = typeof item === "string" ? item.trim() : "";
+    if (!id || seen.has(id)) continue;
+    if (excludeSet && excludeSet.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function readWorkspacePinState(storeFile = DEFAULT_PINNED_WORKSPACES_FILE) {
   try {
-    if (!existsSync(storeFile)) return [];
+    if (!existsSync(storeFile)) return { pinnedIds: [], archivedIds: [] };
     const raw = JSON.parse(readFileSync(storeFile, "utf8"));
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.pinnedIds) ? raw.pinnedIds : [];
-    const out = [];
-    const seen = new Set();
-    for (const item of list) {
-      const id = typeof item === "string" ? item.trim() : "";
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      out.push(id);
-    }
-    return out;
+    const rawPinned = Array.isArray(raw) ? raw : Array.isArray(raw?.pinnedIds) ? raw.pinnedIds : [];
+    const pinnedIds = normalizeWorkspaceIdList(rawPinned);
+    const pinnedSet = new Set(pinnedIds);
+    const rawArchived = Array.isArray(raw?.archivedIds) ? raw.archivedIds : [];
+    const archivedIds = normalizeWorkspaceIdList(rawArchived, pinnedSet);
+    return { pinnedIds, archivedIds };
   } catch {
-    return [];
+    return { pinnedIds: [], archivedIds: [] };
   }
 }
 
-export function writePinnedWorkspaceIds(pinnedIds, storeFile = DEFAULT_PINNED_WORKSPACES_FILE) {
-  const clean = [];
-  const seen = new Set();
-  for (const item of Array.isArray(pinnedIds) ? pinnedIds : []) {
-    const id = typeof item === "string" ? item.trim() : "";
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    clean.push(id);
-  }
+export function writeWorkspacePinState(
+  { pinnedIds = [], archivedIds = [] } = {},
+  storeFile = DEFAULT_PINNED_WORKSPACES_FILE,
+) {
+  const cleanPinned = normalizeWorkspaceIdList(pinnedIds);
+  const pinnedSet = new Set(cleanPinned);
+  const cleanArchived = normalizeWorkspaceIdList(archivedIds, pinnedSet);
   mkdirSync(dirname(storeFile), { recursive: true });
   const payload = JSON.stringify(
     {
-      version: 1,
-      pinnedIds: clean,
+      version: 2,
+      pinnedIds: cleanPinned,
+      archivedIds: cleanArchived,
       updatedAt: new Date().toISOString(),
     },
     null,
@@ -1939,58 +1947,122 @@ export function writePinnedWorkspaceIds(pinnedIds, storeFile = DEFAULT_PINNED_WO
   const tmpFile = `${storeFile}.tmp.${process.pid}.${Date.now()}`;
   writeFileSync(tmpFile, `${payload}\n`, "utf8");
   renameSync(tmpFile, storeFile);
-  return clean;
+  return { pinnedIds: cleanPinned, archivedIds: cleanArchived };
+}
+
+export function readPinnedWorkspaceIds(storeFile = DEFAULT_PINNED_WORKSPACES_FILE) {
+  return readWorkspacePinState(storeFile).pinnedIds;
+}
+
+export function writePinnedWorkspaceIds(pinnedIds, storeFile = DEFAULT_PINNED_WORKSPACES_FILE) {
+  const existing = readWorkspacePinState(storeFile);
+  return writeWorkspacePinState(
+    { pinnedIds, archivedIds: existing.archivedIds },
+    storeFile,
+  ).pinnedIds;
 }
 
 /**
- * Pure planner for pinning/unpinning/moving a workspace within DSH's durable workspace order.
- * - `pin` / `move-top`: puts target at index 0 of pinned list and moves it before the current first item.
+ * Pure planner for pinning/unpinning/archiving (sinking to bottom) a workspace within DSH's durable workspace order.
+ * - `pin` / `move-top`: puts target at index 0 of pinned list, removes from archived list, moves to top.
  * - `unpin`: removes target from pinned list and places it right after the remaining pinned block.
+ * - `archive` / `move-bottom`: removes target from pinned list, puts it at the end of archived list, sinks it to bottom.
+ * - `unarchive`: removes target from archived list and places it right after the pinned block (top of normal section).
  * - `toggle`: pins if unpinned, unpins if already pinned.
+ * - `toggle-archive`: archives if not archived, unarchives if already archived.
  */
-export function computeWorkspacePinOperation({ currentOrder = [], pinnedIds = [], targetId = "", action = "toggle" }) {
+export function computeWorkspacePinOperation({
+  currentOrder = [],
+  pinnedIds = [],
+  archivedIds = [],
+  targetId = "",
+  action = "toggle",
+}) {
   const order = Array.isArray(currentOrder) ? currentOrder.filter((id) => typeof id === "string" && id.trim()) : [];
   const orderSet = new Set(order);
   const target = typeof targetId === "string" ? targetId.trim() : "";
-  const validPinned = [];
-  const seen = new Set();
-  for (const rawId of Array.isArray(pinnedIds) ? pinnedIds : []) {
-    const id = typeof rawId === "string" ? rawId.trim() : "";
-    if (!id || seen.has(id)) continue;
-    if (orderSet.size > 0 && !orderSet.has(id)) continue;
-    seen.add(id);
-    validPinned.push(id);
-  }
+
+  const filterValid = (ids, exclude = null) => {
+    const out = [];
+    const seen = new Set();
+    for (const rawId of Array.isArray(ids) ? ids : []) {
+      const id = typeof rawId === "string" ? rawId.trim() : "";
+      if (!id || seen.has(id)) continue;
+      if (exclude && exclude.has(id)) continue;
+      if (orderSet.size > 0 && !orderSet.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  };
+
+  const validPinned = filterValid(pinnedIds);
+  const validPinnedSet = new Set(validPinned);
+  const validArchived = filterValid(archivedIds, validPinnedSet);
 
   if (!target || (orderSet.size > 0 && !orderSet.has(target))) {
     return {
       ok: false,
       error: "未找到对应项目",
       pinnedIds: validPinned,
+      archivedIds: validArchived,
       pinned: false,
+      archived: false,
       moves: [],
     };
   }
 
   const wasPinned = validPinned.includes(target);
-  const mode = action === "toggle" ? (wasPinned ? "unpin" : "pin") : action;
+  const wasArchived = validArchived.includes(target);
+  const mode = action === "toggle"
+    ? (wasPinned ? "unpin" : "pin")
+    : action === "toggle-archive"
+      ? (wasArchived ? "unarchive" : "archive")
+      : action;
 
   if (mode === "pin" || mode === "move-top") {
     const nextPinned = [target, ...validPinned.filter((id) => id !== target)];
-    const moves = computeWorkspaceReconcileMoves({ currentOrder: order, pinnedIds: nextPinned });
+    const nextArchived = validArchived.filter((id) => id !== target);
+    const moves = computeWorkspaceReconcileMoves({
+      currentOrder: order,
+      pinnedIds: nextPinned,
+      archivedIds: nextArchived,
+    });
     return {
       ok: true,
       pinnedIds: nextPinned,
+      archivedIds: nextArchived,
       pinned: true,
+      archived: false,
       moves,
     };
   }
 
-  if (mode === "unpin") {
+  if (mode === "archive" || mode === "move-bottom") {
     const nextPinned = validPinned.filter((id) => id !== target);
+    const nextArchived = [...validArchived.filter((id) => id !== target), target];
+    const moves = computeWorkspaceReconcileMoves({
+      currentOrder: order,
+      pinnedIds: nextPinned,
+      archivedIds: nextArchived,
+    });
+    return {
+      ok: true,
+      pinnedIds: nextPinned,
+      archivedIds: nextArchived,
+      pinned: false,
+      archived: true,
+      moves,
+    };
+  }
+
+  if (mode === "unpin" || mode === "unarchive") {
+    const nextPinned = mode === "unpin" ? validPinned.filter((id) => id !== target) : validPinned;
+    const nextArchived = mode === "unarchive" ? validArchived.filter((id) => id !== target) : validArchived;
     const nextPinnedSet = new Set(nextPinned);
-    // First reconcile remaining pinned items to the top, then place the unpinned target
-    // right after the remaining pinned block (top of the unpinned section) so it never gets lost at the bottom.
+    const nextArchivedSet = new Set(nextArchived);
+    // First reconcile remaining pinned (top) and archived (bottom) blocks, then place the target
+    // right after the pinned block (top of the normal section) so it is immediately reachable.
     const simOrder = [...order];
     const moves = [];
     const applySimMove = (id, beforeId) => {
@@ -2006,16 +2078,24 @@ export function computeWorkspacePinOperation({ currentOrder = [], pinnedIds = []
       moves.push({ id, beforeId });
     };
 
-    for (const m of computeWorkspaceReconcileMoves({ currentOrder: simOrder, pinnedIds: nextPinned })) {
+    for (const m of computeWorkspaceReconcileMoves({
+      currentOrder: simOrder,
+      pinnedIds: nextPinned,
+      archivedIds: nextArchived,
+    })) {
       applySimMove(m.id, m.beforeId);
     }
 
-    const firstOtherUnpinned = simOrder.find((id) => id !== target && !nextPinnedSet.has(id));
-    applySimMove(target, firstOtherUnpinned);
+    const firstAfterPinned =
+      simOrder.find((id) => id !== target && !nextPinnedSet.has(id) && !nextArchivedSet.has(id))
+      ?? simOrder.find((id) => id !== target && nextArchivedSet.has(id));
+    applySimMove(target, firstAfterPinned);
     return {
       ok: true,
       pinnedIds: nextPinned,
+      archivedIds: nextArchived,
       pinned: false,
+      archived: false,
       moves,
     };
   }
@@ -2024,34 +2104,62 @@ export function computeWorkspacePinOperation({ currentOrder = [], pinnedIds = []
     ok: false,
     error: `不支持的操作类型：${String(action)}`,
     pinnedIds: validPinned,
+    archivedIds: validArchived,
     pinned: wasPinned,
+    archived: wasArchived,
     moves: [],
   };
 }
 
 /**
- * Compute minimal `insertBefore` moves to keep pinned workspaces at the top of `currentOrder`
- * in pinned order, without disturbing the relative order of unpinned workspaces.
+ * Compute minimal `insertBefore` moves to keep pinned workspaces at the top and archived
+ * workspaces at the bottom of `currentOrder`, without disturbing the relative order of normal workspaces.
  */
-export function computeWorkspaceReconcileMoves({ currentOrder = [], pinnedIds = [] }) {
+export function computeWorkspaceReconcileMoves({ currentOrder = [], pinnedIds = [], archivedIds = [] }) {
   const sim = Array.isArray(currentOrder) ? currentOrder.filter((id) => typeof id === "string" && id.trim()) : [];
   if (sim.length <= 1) return [];
   const simSet = new Set(sim);
+
   const desiredTop = [];
-  const seen = new Set();
+  const topSeen = new Set();
   for (const rawId of Array.isArray(pinnedIds) ? pinnedIds : []) {
     const id = typeof rawId === "string" ? rawId.trim() : "";
-    if (!id || seen.has(id) || !simSet.has(id)) continue;
-    seen.add(id);
+    if (!id || topSeen.has(id) || !simSet.has(id)) continue;
+    topSeen.add(id);
     desiredTop.push(id);
   }
-  if (desiredTop.length === 0) return [];
+
+  const desiredBottom = [];
+  const bottomSeen = new Set();
+  for (const rawId of Array.isArray(archivedIds) ? archivedIds : []) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || topSeen.has(id) || bottomSeen.has(id) || !simSet.has(id)) continue;
+    bottomSeen.add(id);
+    desiredBottom.push(id);
+  }
+
+  if (desiredTop.length === 0 && desiredBottom.length === 0) return [];
 
   const moves = [];
   for (let i = 0; i < desiredTop.length; i += 1) {
     const id = desiredTop[i];
     if (sim[i] === id) continue;
     const beforeId = sim[i];
+    if (beforeId === id) continue;
+    const without = sim.filter((x) => x !== id);
+    const at = beforeId === undefined ? without.length : without.indexOf(beforeId);
+    if (at < 0) continue;
+    const next = [...without.slice(0, at), id, ...without.slice(at)];
+    sim.splice(0, sim.length, ...next);
+    moves.push({ id, beforeId });
+  }
+
+  const bottomStart = sim.length - desiredBottom.length;
+  for (let j = desiredBottom.length - 1; j >= 0; j -= 1) {
+    const id = desiredBottom[j];
+    const targetIdx = bottomStart + j;
+    if (sim[targetIdx] === id) continue;
+    const beforeId = j === desiredBottom.length - 1 ? undefined : desiredBottom[j + 1];
     if (beforeId === id) continue;
     const without = sim.filter((x) => x !== id);
     const at = beforeId === undefined ? without.length : without.indexOf(beforeId);
@@ -2074,32 +2182,56 @@ async function applyWorkspacePinAction({
   const currentOrder = Array.isArray(workspaces)
     ? workspaces.map((w) => String(w?.id ?? w?.workspaceId ?? "").trim()).filter(Boolean)
     : [];
-  const savedPinned = readPinnedWorkspaceIds(storeFile);
+  const savedState = readWorkspacePinState(storeFile);
 
   if (action === "reconcile") {
     const validPinned = currentOrder.length > 0
-      ? savedPinned.filter((id) => currentOrder.includes(id))
-      : savedPinned;
-    const moves = computeWorkspaceReconcileMoves({ currentOrder, pinnedIds: validPinned });
+      ? savedState.pinnedIds.filter((id) => currentOrder.includes(id))
+      : savedState.pinnedIds;
+    const validPinnedSet = new Set(validPinned);
+    const validArchived = currentOrder.length > 0
+      ? savedState.archivedIds.filter((id) => currentOrder.includes(id) && !validPinnedSet.has(id))
+      : savedState.archivedIds.filter((id) => !validPinnedSet.has(id));
+    const moves = computeWorkspaceReconcileMoves({
+      currentOrder,
+      pinnedIds: validPinned,
+      archivedIds: validArchived,
+    });
     if (typeof workspaceRegistry?.insertBefore === "function") {
       for (const m of moves) {
         await workspaceRegistry.insertBefore(m.id, m.beforeId);
       }
     }
-    if (validPinned.length !== savedPinned.length) {
-      writePinnedWorkspaceIds(validPinned, storeFile);
+    if (validPinned.length !== savedState.pinnedIds.length || validArchived.length !== savedState.archivedIds.length) {
+      writeWorkspacePinState({ pinnedIds: validPinned, archivedIds: validArchived }, storeFile);
     }
-    return { ok: true, pinnedIds: validPinned, moved: moves.length, moves };
+    return {
+      ok: true,
+      pinnedIds: validPinned,
+      archivedIds: validArchived,
+      moved: moves.length,
+      moves,
+      appliedOnHost: typeof workspaceRegistry?.insertBefore === "function",
+    };
   }
 
   const plan = computeWorkspacePinOperation({
     currentOrder,
-    pinnedIds: savedPinned,
+    pinnedIds: savedState.pinnedIds,
+    archivedIds: savedState.archivedIds,
     targetId,
     action,
   });
   if (!plan.ok) {
-    return { ok: false, error: plan.error, pinnedIds: plan.pinnedIds, pinned: plan.pinned, moved: 0 };
+    return {
+      ok: false,
+      error: plan.error,
+      pinnedIds: plan.pinnedIds,
+      archivedIds: plan.archivedIds,
+      pinned: plan.pinned,
+      archived: plan.archived,
+      moved: 0,
+    };
   }
 
   if (typeof workspaceRegistry?.insertBefore === "function") {
@@ -2107,15 +2239,20 @@ async function applyWorkspacePinAction({
       await workspaceRegistry.insertBefore(m.id, m.beforeId);
     }
   }
-  const persisted = writePinnedWorkspaceIds(plan.pinnedIds, storeFile);
+  const persisted = writeWorkspacePinState(
+    { pinnedIds: plan.pinnedIds, archivedIds: plan.archivedIds },
+    storeFile,
+  );
   const wsEntity = Array.isArray(workspaces)
     ? workspaces.find((w) => String(w?.id ?? w?.workspaceId ?? "") === targetId)
     : null;
   const title = String(wsEntity?.title || "").trim() || (wsEntity?.path ? basenameOfPath(wsEntity.path) : "");
   return {
     ok: true,
-    pinnedIds: persisted,
+    pinnedIds: persisted.pinnedIds,
+    archivedIds: persisted.archivedIds,
     pinned: plan.pinned,
+    archived: plan.archived,
     moved: plan.moves.length,
     moves: plan.moves,
     title,
@@ -2150,12 +2287,14 @@ export async function handleWorkspacePinsRequest(
   }
   const method = (req.method || "GET").toUpperCase();
   if (method === "GET") {
-    const saved = readPinnedWorkspaceIds(storeFile);
+    const saved = readWorkspacePinState(storeFile);
     const list = typeof workspaceRegistry?.list === "function" ? workspaceRegistry.list() : null;
-    const valid = Array.isArray(list) && list.length > 0
-      ? saved.filter((id) => list.some((w) => String(w?.id ?? w?.workspaceId ?? "") === id))
-      : saved;
-    return json(200, { ok: true, pinnedIds: valid });
+    const validIds = Array.isArray(list) && list.length > 0
+      ? new Set(list.map((w) => String(w?.id ?? w?.workspaceId ?? "").trim()).filter(Boolean))
+      : null;
+    const validPinned = validIds ? saved.pinnedIds.filter((id) => validIds.has(id)) : saved.pinnedIds;
+    const validArchived = validIds ? saved.archivedIds.filter((id) => validIds.has(id)) : saved.archivedIds;
+    return json(200, { ok: true, pinnedIds: validPinned, archivedIds: validArchived });
   }
   if (method !== "POST") {
     return json(405, { ok: false, error: "仅支持 GET / POST 请求" });
@@ -2187,8 +2326,10 @@ export async function handleWorkspacePinsRequest(
       action,
       workspaceId: workspaceId || "(reconcile)",
       pinned: result.pinned,
+      archived: result.archived,
       moved: result.moved,
       totalPinned: result.pinnedIds.length,
+      totalArchived: (result.archivedIds || []).length,
     });
     return json(200, result);
   } catch (err) {

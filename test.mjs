@@ -25,8 +25,10 @@ import {
   handleZipRequest,
   normalizeLocalPath,
   readPinnedWorkspaceIds,
+  readWorkspacePinState,
   resolveExistingTarget,
   writePinnedWorkspaceIds,
+  writeWorkspacePinState,
 } from "./index.js";
 
 test("normalizeLocalPath handles file:// URLs, encodings, tilde, and line suffixes", () => {
@@ -1096,6 +1098,42 @@ test("computeWorkspacePinOperation and reconcileMoves keep pinned workspaces on 
   // 5) 新建项目 wNew 被插到最前面时，reconcile 把已置顶项目拉回顶部且保持未置顶顺序
   const recMoves = computeWorkspaceReconcileMoves({ currentOrder: ["wNew", "w4", "w3", "w1", "w2"], pinnedIds: ["w4"] });
   assert.deepEqual(applyMoves(["wNew", "w4", "w3", "w1", "w2"], recMoves), ["w4", "wNew", "w3", "w1", "w2"]);
+
+  // 6) 封板沉底：把普通项目 w1 直接落到最底 -> [w4, w3, w2, w1]
+  const r5 = computeWorkspacePinOperation({ currentOrder: ["w4", "w3", "w1", "w2"], pinnedIds: ["w4"], archivedIds: [], targetId: "w1", action: "archive" });
+  assert.equal(r5.ok, true);
+  assert.equal(r5.pinned, false);
+  assert.equal(r5.archived, true);
+  assert.deepEqual(r5.pinnedIds, ["w4"]);
+  assert.deepEqual(r5.archivedIds, ["w1"]);
+  assert.deepEqual(applyMoves(["w4", "w3", "w1", "w2"], r5.moves), ["w4", "w3", "w2", "w1"]);
+
+  // 7) 把正在置顶的 w4 直接封板沉底 -> 自动取消置顶并落到最后一位（已有封板 w1 之后）
+  const r6 = computeWorkspacePinOperation({ currentOrder: ["w4", "w3", "w2", "w1"], pinnedIds: ["w4"], archivedIds: ["w1"], targetId: "w4", action: "toggle-archive" });
+  assert.equal(r6.pinned, false);
+  assert.equal(r6.archived, true);
+  assert.deepEqual(r6.pinnedIds, []);
+  assert.deepEqual(r6.archivedIds, ["w1", "w4"]);
+  assert.deepEqual(applyMoves(["w4", "w3", "w2", "w1"], r6.moves), ["w3", "w2", "w1", "w4"]);
+
+  // 8) 把已封板但不在最底的 w1 移到最底 -> [w3, w2, w4, w1]
+  const r7 = computeWorkspacePinOperation({ currentOrder: ["w3", "w2", "w1", "w4"], pinnedIds: [], archivedIds: ["w1", "w4"], targetId: "w1", action: "move-bottom" });
+  assert.deepEqual(r7.archivedIds, ["w4", "w1"]);
+  assert.deepEqual(applyMoves(["w3", "w2", "w1", "w4"], r7.moves), ["w3", "w2", "w4", "w1"]);
+
+  // 9) 取消封板 w1 -> 恢复到置顶区之后的普通区第 1 位，剩余封板 w4 仍稳居最底
+  const r8 = computeWorkspacePinOperation({ currentOrder: ["w3", "w2", "w4", "w1"], pinnedIds: ["w3"], archivedIds: ["w4", "w1"], targetId: "w1", action: "unarchive" });
+  assert.equal(r8.archived, false);
+  assert.deepEqual(r8.archivedIds, ["w4"]);
+  assert.deepEqual(applyMoves(["w3", "w2", "w4", "w1"], r8.moves), ["w3", "w1", "w2", "w4"]);
+
+  // 10) 三段式 reconcile：新建项目或乱序时同时守护顶部置顶与底部封板，不打乱中间普通项目顺序
+  const triMoves = computeWorkspaceReconcileMoves({
+    currentOrder: ["wNew", "w4", "w3", "w2", "w1"],
+    pinnedIds: ["w3"],
+    archivedIds: ["w4", "w1"],
+  });
+  assert.deepEqual(applyMoves(["wNew", "w4", "w3", "w2", "w1"], triMoves), ["w3", "wNew", "w2", "w4", "w1"]);
 });
 
 test("handleWorkspacePinsRequest persists pins, calls workspaceRegistry.insertBefore, and guards origin", async () => {
@@ -1149,6 +1187,21 @@ test("handleWorkspacePinsRequest persists pins, calls workspaceRegistry.insertBe
     await handleWorkspacePinsRequest({ method: "GET", headers: { origin: "http://127.0.0.1:54256" } }, rGet, { workspaceRegistry: fakeRegistry, storeFile });
     assert.equal(rGet.status, 200);
     assert.deepEqual(rGet.json.pinnedIds, ["w3"]);
+    assert.deepEqual(rGet.json.archivedIds, []);
+
+    // POST archive 封板沉底 w1 -> 移到最底并持久化
+    const reqArch = Readable.from([JSON.stringify({ workspaceId: "w1", action: "archive" })]);
+    reqArch.method = "POST";
+    reqArch.headers = { origin: "http://127.0.0.1:54256" };
+    const rArch = makeRes();
+    await handleWorkspacePinsRequest(reqArch, rArch, { workspaceRegistry: fakeRegistry, storeFile });
+    assert.equal(rArch.status, 200);
+    assert.equal(rArch.json.ok, true);
+    assert.equal(rArch.json.archived, true);
+    assert.deepEqual(rArch.json.pinnedIds, ["w3"]);
+    assert.deepEqual(rArch.json.archivedIds, ["w1"]);
+    assert.deepEqual(order, ["w3", "w2", "w1"]);
+    assert.deepEqual(readWorkspacePinState(storeFile), { pinnedIds: ["w3"], archivedIds: ["w1"] });
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
@@ -1180,6 +1233,8 @@ test("installWorkspacePinController registers native workspace context menu and 
   const row1 = makeRow("w1");
   const row2 = makeRow("w2");
   const row3 = makeRow("w3");
+  const row4 = makeRow("w4");
+  const row5 = makeRow("w5");
 
   const bodyChildren = [];
   const fakeDoc = {
@@ -1189,10 +1244,11 @@ test("installWorkspacePinController registers native workspace context menu and 
       style: {},
       setAttribute() {},
       addEventListener() {},
+      appendChild() {},
       remove() {},
     }),
     getElementById: () => null,
-    querySelectorAll: () => [row1, row2, row3],
+    querySelectorAll: () => [row1, row2, row3, row4, row5],
     addEventListener: () => {},
     removeEventListener: () => {},
   };
@@ -1212,6 +1268,8 @@ test("installWorkspacePinController registers native workspace context menu and 
             { workspaceId: "w1", title: "项目一", path: "/tmp/w1" },
             { workspaceId: "w2", title: "项目二", path: "/tmp/w2" },
             { workspaceId: "w3", title: "项目三", path: "/tmp/w3" },
+            { workspaceId: "w4", title: "项目四", path: "/tmp/w4" },
+            { workspaceId: "w5", title: "项目五", path: "/tmp/w5" },
           ],
         }),
         subscribe: () => () => {},
@@ -1228,9 +1286,9 @@ test("installWorkspacePinController registers native workspace context menu and 
 
   const fakeFetch = async (_url, init) => {
     if (!init || init.method === "GET") {
-      return { ok: true, status: 200, json: async () => ({ ok: true, pinnedIds: ["w1", "w2"] }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pinnedIds: ["w1", "w2"], archivedIds: ["w4", "w5"] }) };
     }
-    return { ok: true, status: 200, json: async () => ({ ok: true, pinnedIds: ["w1", "w2"], pinned: true, appliedOnHost: true }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, pinnedIds: ["w1", "w2"], archivedIds: ["w4", "w5"], pinned: true, archived: false, appliedOnHost: true }) };
   };
 
   const ctrl = mod.installWorkspacePinController(fakeCtx, {
@@ -1242,23 +1300,34 @@ test("installWorkspacePinController registers native workspace context menu and 
   });
   await new Promise((r) => setTimeout(r, 20));
 
-  assert.equal(bodyChildren.length, 1, "should mount single floating pin button on document.body");
+  assert.equal(bodyChildren.length, 1, "should mount single floating action container on document.body");
   assert.equal(row1.getAttribute("data-dfr-ws-pinned"), "1");
   assert.equal(row1.hasAttribute("data-dfr-ws-pinned-last"), false);
   assert.equal(row2.getAttribute("data-dfr-ws-pinned"), "1");
   assert.equal(row2.getAttribute("data-dfr-ws-pinned-last"), "1");
   assert.equal(row3.hasAttribute("data-dfr-ws-pinned"), false);
+  assert.equal(row3.hasAttribute("data-dfr-ws-archived"), false);
+  assert.equal(row4.getAttribute("data-dfr-ws-archived"), "1");
+  assert.equal(row4.getAttribute("data-dfr-ws-archived-first"), "1");
+  assert.equal(row5.getAttribute("data-dfr-ws-archived"), "1");
+  assert.equal(row5.hasAttribute("data-dfr-ws-archived-first"), false);
   assert.equal(row1.children.length, 0, "must never inject child DOM nodes inside React-managed workspace rows");
 
   assert.ok(registeredMenu && registeredMenu.target === "workspace");
   const w3Items = registeredMenu.resolve({ workspaceId: "w3", displayTitle: "项目三" });
-  assert.deepEqual(Array.from(w3Items, (i) => i.label), ["置顶项目"]);
+  assert.deepEqual(Array.from(w3Items, (i) => i.label), ["置顶项目", "封板沉底"]);
   const w1Items = registeredMenu.resolve({ workspaceId: "w1", displayTitle: "项目一" });
-  assert.deepEqual(Array.from(w1Items, (i) => i.label), ["取消置顶"]);
+  assert.deepEqual(Array.from(w1Items, (i) => i.label), ["取消置顶", "封板沉底"]);
   const w2Items = registeredMenu.resolve({ workspaceId: "w2", displayTitle: "项目二" });
-  assert.deepEqual(Array.from(w2Items, (i) => i.label), ["移到最顶", "取消置顶"]);
+  assert.deepEqual(Array.from(w2Items, (i) => i.label), ["移到最顶", "取消置顶", "封板沉底"]);
+  const w4Items = registeredMenu.resolve({ workspaceId: "w4", displayTitle: "项目四" });
+  assert.deepEqual(Array.from(w4Items, (i) => i.label), ["置顶项目", "移到最底", "取消封板"]);
+  const w5Items = registeredMenu.resolve({ workspaceId: "w5", displayTitle: "项目五" });
+  assert.deepEqual(Array.from(w5Items, (i) => i.label), ["置顶项目", "取消封板"]);
 
   ctrl.dispose();
+  assert.equal(row4.hasAttribute("data-dfr-ws-archived"), false);
+  assert.equal(row4.hasAttribute("data-dfr-ws-archived-first"), false);
 });
 
 test("createSessionAutoPinController AI回完与审批自动置顶、回复自动撤销，且绝不误撤手动置顶", async () => {
