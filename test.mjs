@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1882,4 +1883,84 @@ test("installSessionAutoPinBadgeController 并发刷新防丢更新且异步 inj
     },
   });
   assert.equal(subscribedCount, 0, "已卸载控制器不得再响应延迟的 ctx.inject");
+});
+
+test("handleViewRequest 支持常见位图预览与下载，前端同时覆盖专业图档与三维设计直开名单", () => {
+  const mkRes = () => {
+    let status = 0;
+    let headers = {};
+    let body = null;
+    return {
+      writeHead(code, h) {
+        status = code;
+        headers = h || {};
+      },
+      end(chunk) {
+        body = chunk;
+      },
+      get status() { return status; },
+      get headers() { return headers; },
+      get body() { return body; },
+    };
+  };
+
+  const cases = [
+    [".png", "image/png"],
+    [".jpg", "image/jpeg"],
+    [".jpeg", "image/jpeg"],
+    [".webp", "image/webp"],
+    [".gif", "image/gif"],
+    [".bmp", "image/bmp"],
+    [".avif", "image/avif"],
+    [".ico", "image/x-icon"],
+  ];
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+  for (const [ext, expectedMime] of cases) {
+    const res = mkRes();
+    handleViewRequest(
+      { method: "GET", url: `/plugins/finder-reveal/view?path=/Users/demo/sample${ext}`, headers: {} },
+      res,
+      {
+        exists: () => true,
+        stat: () => ({ isFile: () => true, size: fakePng.length }),
+        readFile: () => fakePng,
+      },
+    );
+    assert.equal(res.status, 200, `${ext} 应允许通过 /view 预览`);
+    assert.equal(res.headers["Content-Type"], expectedMime);
+    assert.equal(res.headers["X-Content-Type-Options"], "nosniff");
+    assert.equal(Buffer.compare(res.body, fakePng), 0);
+  }
+
+  const dlRes = mkRes();
+  handleViewRequest(
+    { method: "GET", url: "/plugins/finder-reveal/view?path=/Users/demo/poster.png&download=1", headers: {} },
+    dlRes,
+    {
+      exists: () => true,
+      stat: () => ({ isFile: () => true, size: fakePng.length }),
+      readFile: () => fakePng,
+    },
+  );
+  assert.equal(dlRes.status, 200);
+  assert.match(String(dlRes.headers["Content-Disposition"] || ""), /attachment; filename="poster\.png"/);
+
+  const clientSrc = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  const imgMatch = clientSrc.match(/const IMAGE_EXT_RE = (\/[^;]+\/[a-z]*);/);
+  const extMatch = clientSrc.match(/const EXTERNAL_DOC_EXT_RE = (\/[^;]+\/[a-z]*);/);
+  assert.ok(imgMatch, "client.js 应定义 IMAGE_EXT_RE");
+  assert.ok(extMatch, "client.js 应定义 EXTERNAL_DOC_EXT_RE");
+
+  const imgRe = eval(imgMatch[1]);
+  const extRe = eval(extMatch[1]);
+  for (const sample of ["a.png", "a.PNG", "a.jpg", "a.jpeg", "a.webp", "a.gif", "a.bmp", "a.avif", "a.ico"]) {
+    assert.equal(imgRe.test(`/tmp/${sample}`), true, `${sample} 应命中内置看图弹窗`);
+  }
+  for (const sample of [
+    "a.heic", "a.heif", "a.tif", "a.tiff", "a.psd", "a.ai", "a.eps",
+    "a.3dm", "a.step", "a.stp", "a.obj", "a.glb", "a.blend", "a.csv", "a.pdf", "a.docx",
+  ]) {
+    assert.equal(extRe.test(`/tmp/${sample}`), true, `${sample} 应命中左键系统直开名单`);
+  }
 });

@@ -23,10 +23,11 @@ window.__ModuleLoader__.load({
     const AUTO_PIN_CACHE_KEY = "dfr_auto_pin_sessions_cache_v1";
 
     const WEB_EXT_RE = /\.(?:html?|xhtml|svg)$/i;
+    const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|avif|ico)$/i;
     const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|mkv)$/i;
     const AUDIO_EXT_RE = /\.(?:mp3|wav|m4a|aac|ogg|flac)$/i;
     const MODEL3D_EXT_RE = /\.(?:stl|3mf)$/i;
-    const EXTERNAL_DOC_EXT_RE = /\.(?:docx?|xlsx?|xlsm|pptx?|pdf|pages|numbers|key|rtf|wps|odt|ods|odp)$/i;
+    const EXTERNAL_DOC_EXT_RE = /\.(?:docx?|xlsx?|xlsm|pptx?|pdf|pages|numbers|key|rtf|wps|odt|ods|odp|heic|heif|tiff?|psd|ai|eps|3dm|step|stp|obj|glb|blend|csv)$/i;
     const HAS_FILE_EXT_RE = /\/[^/]+\.[a-z0-9]{1,8}$/i;
 
     const CSS = `
@@ -210,6 +211,47 @@ window.__ModuleLoader__.load({
 #${MODAL_ID} audio {
   width: 100%;
   outline: none;
+}
+#${MODAL_ID} .dfr-image-stage {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 20px;
+  background-color: #14151a;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.05) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.05) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.05) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.05) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+#${MODAL_ID} .dfr-image-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36);
+  cursor: zoom-in;
+}
+#${MODAL_ID} .dfr-image-stage.dfr-image-actual {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+#${MODAL_ID} .dfr-image-stage.dfr-image-actual img {
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  cursor: zoom-out;
+}
+#${MODAL_ID} .dfr-image-error {
+  color: var(--dsw-alias-text-secondary, #a1a1aa);
+  font-size: 13px;
+  text-align: center;
+  padding: 24px;
 }
 .dfr-dock {
   display: inline-flex;
@@ -1372,6 +1414,7 @@ table[data-dfr-table="1"] code {
 
     function previewKindOf(filePath) {
       if (WEB_EXT_RE.test(filePath)) return "web";
+      if (IMAGE_EXT_RE.test(filePath)) return "image";
       if (VIDEO_EXT_RE.test(filePath)) return "video";
       if (AUDIO_EXT_RE.test(filePath)) return "audio";
       if (MODEL3D_EXT_RE.test(filePath)) return "model3d";
@@ -1550,7 +1593,7 @@ table[data-dfr-table="1"] code {
       title.className = "dfr-modal-title";
       title.title = filePath;
       const baseName = filePath.split("/").filter(Boolean).pop() || filePath;
-      const icon = kind === "web" ? "🌐" : kind === "video" ? "🎬" : kind === "model3d" ? "🧊" : "🎵";
+      const icon = kind === "web" ? "🌐" : kind === "image" ? "🖼️" : kind === "video" ? "🎬" : kind === "model3d" ? "🧊" : "🎵";
       title.textContent = `${icon} ${baseName}`;
 
       const mkBtn = (label, onClick) => {
@@ -1652,6 +1695,49 @@ table[data-dfr-table="1"] code {
         window.addEventListener("message", onMsg);
         startWatch();
         modalDisposers.push(stopWatch, () => window.removeEventListener("message", onMsg));
+      } else if (kind === "image") {
+        let actualSize = false;
+        const stage = document.createElement("div");
+        stage.className = "dfr-image-stage";
+        const zoomBtn = mkBtn("🔍 原始大小", () => {
+          actualSize = !actualSize;
+          stage.classList.toggle("dfr-image-actual", actualSize);
+          zoomBtn.textContent = actualSize ? "🔍 适应窗口" : "🔍 原始大小";
+        });
+        bar.appendChild(zoomBtn);
+        bar.appendChild(mkBtn("⬇️ 下载", () => {
+          const a = document.createElement("a");
+          a.href = `${viewUrl}&download=1`;
+          a.download = baseName;
+          a.click();
+        }));
+        bar.appendChild(mkBtn("↗️ 系统打开", () => void openPath(filePath, false, { expectFile: true })));
+        bar.appendChild(mkBtn("📂 在 Finder 中显示", () => void openPath(filePath, true)));
+        bar.appendChild(mkBtn("✕ 关闭", dismissPreviewModal));
+        box.appendChild(bar);
+
+        const img = document.createElement("img");
+        img.src = viewUrl;
+        img.alt = baseName;
+        img.addEventListener("load", () => {
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            title.textContent = `${icon} ${baseName} (${img.naturalWidth}×${img.naturalHeight})`;
+          }
+        });
+        img.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          zoomBtn.click();
+        });
+        img.addEventListener("error", () => {
+          img.remove();
+          const err = document.createElement("div");
+          err.className = "dfr-image-error";
+          err.textContent = "图片加载失败，可点击右上角「系统打开」或在 Finder 中查看。";
+          stage.appendChild(err);
+        });
+        stage.appendChild(img);
+        box.appendChild(stage);
       } else if (kind === "model3d") {
         const stage = document.createElement("div");
         stage.style.cssText = "display:flex;flex-direction:column;flex:1;min-height:0;";
@@ -1701,7 +1787,14 @@ table[data-dfr-table="1"] code {
         ...(kind
           ? [
               {
-                label: kind === "web" ? "🌐 全高热重载预览 / 纠错画布" : kind === "model3d" ? "🧊 3D 交互预览与闭合性体检" : "▶️ 直接内置播放",
+                label:
+                  kind === "web"
+                    ? "🌐 全高热重载预览 / 纠错画布"
+                    : kind === "image"
+                      ? "🖼️ 内置弹窗看图"
+                      : kind === "model3d"
+                        ? "🧊 3D 交互预览与闭合性体检"
+                        : "▶️ 直接内置播放",
                 action: () => showPreviewModal(filePath),
               },
             ]
