@@ -1,18 +1,18 @@
 {
   "name": "dsh-compact-preview-bslab",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "DeepSeek Harness (DSH) & DSH Go Context Compact, Preview & Sidebar Power-Pack (BSLab Suite): 65% auto /compact, live-reload HTML error canvas, 3D STL/3MF preview, 16 Office formats (Word/Excel/PPT) open, sidebar auto-pin, live progress monitor, Finder reveal & ZIP export.",
   "type": "module",
   "license": "MIT",
-  "author": "BSLab (dawangjiaowolaixunshan-dot) <https://bslab.cn>",
+  "author": "BSLab <https://bslab.cn>",
   "icon": "./assets/icon.svg",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab.git"
+    "url": "git+https://github.com/bslab-cn/dsh-compact-preview-bslab.git"
   },
   "homepage": "https://bslab.cn",
   "bugs": {
-    "url": "https://github.com/dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab/issues"
+    "url": "https://github.com/bslab-cn/dsh-compact-preview-bslab/issues"
   },
   "main": "./index.js",
   "exports": {

@@ -29,7 +29,7 @@
 dsh plugin add dsh-compact-preview-bslab
 
 # Or install directly from GitHub
-dsh plugin add github:dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab
+dsh plugin add github:bslab-cn/dsh-compact-preview-bslab
 ```
 
 Restart DSH Desktop once after installation.

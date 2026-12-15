@@ -39,7 +39,7 @@
 - **「⚡ 压缩」**：一点直接发送 `/acompact`（自动兼容 `/compact` 与 `/acp`）；上下文占比偏高时自动切换琥珀/珊瑚红预警色；
 - **「自动压缩:开/关」**：默认开启并本地记忆状态，上下文到达 **65% 黄金甜点区** 且对话空闲时自动触发压缩（90 秒防重）；当检测到 `dsh-agy-link` 已接管底层托管压缩（`window.__dshAgyLinkAutoCompactManaged`）时自动退让，避免双层失步；
 - **常用指令免敲直达**：并排集成 **`计划 (/plan)`、`目标 (/goal)`、`文档 (/md)`、`实时进度`** 一键按钮，条末提供 **`▾ / ▸`** 随时折叠精简。
-> 注：若需要把原生 `/compact` 桥接至 `/acompact` 或 `/acp`，该命令桥接现已统一由配套插件 [dsh-go-effort](https://github.com/dawangjiaowolaixunshan-dot/dsh-go-effort) 维护，避免两款插件重复注册同一斜杠命令产生冲突。
+> 注：若需要把原生 `/compact` 桥接至 `/acompact` 或 `/acp`，该命令桥接现已统一由配套插件 [dsh-quota-gemini-bslab](https://github.com/bslab-cn/dsh-quota-gemini-bslab) 维护，避免两款插件重复注册同一斜杠命令产生冲突。
 
 ### 3. 全高热重载 HTML 纠错画布
 - 左键点击本地 `.html` / `.htm` / `.xhtml` 产物直接开启 92vh 全高热重载画布；
@@ -79,7 +79,7 @@ dsh plugin add dsh-compact-preview-bslab
 ### 通过 GitHub 安装
 
 ```bash
-dsh plugin add github:dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab
+dsh plugin add github:bslab-cn/dsh-compact-preview-bslab
 ```
 
 安装完成后重启一次 DSH 桌面端即可生效（仅更新前端时可直接刷新界面）。
@@ -124,9 +124,9 @@ npm test
 
 | 插件 | 核心定位 | 与本插件的协同方式 |
 | :--- | :--- | :--- |
-| **[dsh-compact-preview-bslab](https://github.com/dawangjiaowolaixunshan-dot/dsh-compact-preview-bslab)**（本插件） | 上下文压缩、HTML/3D/音视频预览、侧栏置顶与办公文档直开全家桶 | 负责工作台文件拦截主权、实时施工直播、热重载 HTML、3D 体检、宽表卡片与 65% 上下文自动压缩 |
-| **[dsh-quota-gemini-bslab](https://github.com/dawangjiaowolaixunshan-dot/dsh-quota-gemini-bslab)** | 双环 AI 额度/用量、智能思考、免费双子星与远程控制 | 接管 `/compact` 命令桥接（零冲突）；底栏与本插件按钮并排无重叠；共享 `/md` 长文阅读与手机端 DSH Go 双端体验 |
-| **[dsh-image-video-canvas-bslab](https://github.com/dawangjiaowolaixunshan-dot/dsh-image-video-canvas-bslab)** | 五通道多引擎 AI 生图与视频无限画布 | 图片产物自动交由无限画布接管展开精修与图生视频；非图片产物（网页/视频/3D/办公文档）继续由本插件处理，互不抢占 |
+| **[dsh-compact-preview-bslab](https://github.com/bslab-cn/dsh-compact-preview-bslab)**（本插件） | 上下文压缩、HTML/3D/音视频预览、侧栏置顶与办公文档直开全家桶 | 负责工作台文件拦截主权、实时施工直播、热重载 HTML、3D 体检、宽表卡片与 65% 上下文自动压缩 |
+| **[dsh-quota-gemini-bslab](https://github.com/bslab-cn/dsh-quota-gemini-bslab)** | 双环 AI 额度/用量、智能思考、免费双子星与远程控制 | 接管 `/compact` 命令桥接（零冲突）；底栏与本插件按钮并排无重叠；共享 `/md` 长文阅读与手机端 DSH Go 双端体验 |
+| **[dsh-image-video-canvas-bslab](https://github.com/bslab-cn/dsh-image-video-canvas-bslab)** | 五通道多引擎 AI 生图与视频无限画布 | 图片产物自动交由无限画布接管展开精修与图生视频；非图片产物（网页/视频/3D/办公文档）继续由本插件处理，互不抢占 |
 
 ## License
 
