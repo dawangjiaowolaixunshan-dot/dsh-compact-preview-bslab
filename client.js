@@ -4412,6 +4412,21 @@ table[data-dfr-table="1"] code {
         question: "待选",
         error: "异常",
       };
+      const VIEW_DISMISSABLE_REASONS = new Set(["turn_end", "error"]);
+      const viewDwellMs = Math.max(0, Number(options.viewDwellMs ?? 1200));
+      const getActiveSessionId =
+        typeof options.getActiveSessionId === "function"
+          ? options.getActiveSessionId
+          : () => {
+              const detected = detectCurrentPageSessionId();
+              if (detected) return detected;
+              try {
+                const el = rootDoc?.querySelector?.("[data-conversation-session]");
+                const attr = el?.getAttribute?.("data-conversation-session");
+                if (attr && attr.trim()) return attr.trim();
+              } catch {}
+              return "";
+            };
 
       let itemsMap = {};
       try {
@@ -4423,12 +4438,93 @@ table[data-dfr-table="1"] code {
       let syncDomTimer = null;
       let fetchTimer = null;
       let pollTimer = null;
+      let viewTimer = null;
+      let viewTimerSid = "";
+      let clickCheckTimer = null;
+      let lastActiveSid = "";
+      const dismissingSids = new Set();
       let inFlight = false;
       let needsResync = false;
       let fetchSeq = 0;
       let abortCtrl = null;
       let workspacesAttached = false;
       const cleanups = [];
+
+      const isViewDismissable = (sid) => {
+        if (!sid) return false;
+        const meta = itemsMap[sid];
+        return Boolean(meta && VIEW_DISMISSABLE_REASONS.has(String(meta.reason || "turn_end")));
+      };
+
+      const clearViewTimer = () => {
+        if (viewTimer) {
+          clearTimeout(viewTimer);
+          viewTimer = null;
+        }
+        viewTimerSid = "";
+      };
+
+      const markSessionViewed = async (sid) => {
+        const cleanSid = String(sid || "").trim();
+        if (disposed || !fetchImpl || !cleanSid) return;
+        if (!isViewDismissable(cleanSid) || dismissingSids.has(cleanSid)) return;
+        dismissingSids.add(cleanSid);
+        try {
+          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/auto-pins`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "viewed", sessionId: cleanSid }),
+          });
+          if (disposed) return;
+          const data = await resp.json().catch(() => ({}));
+          if (!disposed && resp.ok && data?.ok && data.items) {
+            applyItems(data.items);
+          }
+        } catch {} finally {
+          dismissingSids.delete(cleanSid);
+        }
+      };
+
+      const checkActiveSessionViewed = () => {
+        if (disposed) return;
+        if (rootDoc?.visibilityState === "hidden") {
+          clearViewTimer();
+          return;
+        }
+        const activeSid = String(getActiveSessionId() || "").trim();
+        if (lastActiveSid && lastActiveSid !== activeSid) {
+          const prevSid = lastActiveSid;
+          lastActiveSid = activeSid;
+          clearViewTimer();
+          if (isViewDismissable(prevSid)) {
+            void markSessionViewed(prevSid);
+          }
+        } else if (activeSid) {
+          lastActiveSid = activeSid;
+        }
+
+        if (!activeSid || !isViewDismissable(activeSid)) {
+          clearViewTimer();
+          return;
+        }
+        if (viewTimer && viewTimerSid === activeSid) return;
+        clearViewTimer();
+        viewTimerSid = activeSid;
+        if (viewDwellMs === 0) {
+          void markSessionViewed(activeSid);
+          return;
+        }
+        viewTimer = setTimeout(() => {
+          viewTimer = null;
+          const target = viewTimerSid;
+          viewTimerSid = "";
+          if (disposed || rootDoc?.visibilityState === "hidden") return;
+          const current = String(getActiveSessionId() || "").trim();
+          if (target && (current === target || isViewDismissable(target))) {
+            void markSessionViewed(target);
+          }
+        }, viewDwellMs);
+      };
 
       const saveCache = (nextMap) => {
         try {
@@ -4487,6 +4583,7 @@ table[data-dfr-table="1"] code {
         itemsMap = clean;
         saveCache(clean);
         syncSessionRowAttributes();
+        checkActiveSessionViewed();
       };
 
       const refreshFromHost = async () => {
@@ -4552,26 +4649,59 @@ table[data-dfr-table="1"] code {
       }
 
       const onFocusOrVisible = () => {
-        if (disposed || rootDoc?.visibilityState === "hidden") return;
+        if (disposed || rootDoc?.visibilityState === "hidden") {
+          clearViewTimer();
+          return;
+        }
         scheduleRefresh(60);
+        checkActiveSessionViewed();
+      };
+      const onNavigationChange = () => {
+        if (disposed) return;
+        checkActiveSessionViewed();
+      };
+      const onSidebarRowClick = (ev) => {
+        if (disposed) return;
+        const target = ev?.target;
+        const row = target && typeof target.closest === "function" ? target.closest('[data-row-key^="session:"]') : null;
+        if (!row) return;
+        if (clickCheckTimer) clearTimeout(clickCheckTimer);
+        clickCheckTimer = setTimeout(() => {
+          clickCheckTimer = null;
+          if (!disposed) checkActiveSessionViewed();
+        }, 80);
       };
       win?.addEventListener?.("focus", onFocusOrVisible);
+      win?.addEventListener?.("popstate", onNavigationChange);
       rootDoc?.addEventListener?.("visibilitychange", onFocusOrVisible);
+      rootDoc?.addEventListener?.("click", onSidebarRowClick, true);
+
+      if (runtimeBetterSidebar && typeof runtimeBetterSidebar.subscribe === "function") {
+        try {
+          const unsubBs = runtimeBetterSidebar.subscribe(() => {
+            if (!disposed) checkActiveSessionViewed();
+          });
+          if (typeof unsubBs === "function") cleanups.push(unsubBs);
+        } catch {}
+      }
 
       if (pollIntervalMs > 0) {
         pollTimer = setInterval(() => {
           if (disposed || rootDoc?.visibilityState === "hidden") return;
+          checkActiveSessionViewed();
           void refreshFromHost();
         }, pollIntervalMs);
       }
 
       syncSessionRowAttributes();
+      checkActiveSessionViewed();
       void refreshFromHost();
 
       return {
         syncDom: syncSessionRowAttributes,
         scheduleSyncDom,
         refresh: refreshFromHost,
+        checkViewed: checkActiveSessionViewed,
         getItems: () => ({ ...itemsMap }),
         dispose: () => {
           disposed = true;
@@ -4579,6 +4709,11 @@ table[data-dfr-table="1"] code {
           needsResync = false;
           try { abortCtrl?.abort(); } catch {}
           abortCtrl = null;
+          clearViewTimer();
+          if (clickCheckTimer) {
+            clearTimeout(clickCheckTimer);
+            clickCheckTimer = null;
+          }
           if (syncDomTimer) {
             clearTimeout(syncDomTimer);
             syncDomTimer = null;
@@ -4592,7 +4727,9 @@ table[data-dfr-table="1"] code {
             pollTimer = null;
           }
           win?.removeEventListener?.("focus", onFocusOrVisible);
+          win?.removeEventListener?.("popstate", onNavigationChange);
           rootDoc?.removeEventListener?.("visibilitychange", onFocusOrVisible);
+          rootDoc?.removeEventListener?.("click", onSidebarRowClick, true);
           if (typeof rootDoc?.querySelectorAll === "function") {
             for (const row of rootDoc.querySelectorAll('[data-row-key^="session:"]')) {
               row.removeAttribute?.("data-dfr-autopin");

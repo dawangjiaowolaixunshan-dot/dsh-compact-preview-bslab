@@ -2348,6 +2348,7 @@ export async function handleWorkspacePinsRequest(
 const DEFAULT_AUTO_PINNED_SESSIONS_FILE = join(homedir(), ".dsh", "storages", "auto-pinned-sessions.json");
 const QUESTION_TOOL_RE = /^(?:ask_user_question|ask_question|request_user_input|exit_plan_mode|user_question)$/i;
 const CANCELLED_TURN_REASONS = new Set(["cancelled", "canceled", "aborted", "interrupted", "user_cancelled", "user_aborted"]);
+const VIEW_DISMISSABLE_REASONS = new Set(["turn_end", "error"]);
 let autoPinWriteSeq = 0;
 
 export function readAutoPinnedSessionsState(storeFile = DEFAULT_AUTO_PINNED_SESSIONS_FILE, defaultEnabled = true) {
@@ -2569,7 +2570,7 @@ export function createSessionAutoPinController({
     }, sid);
   };
 
-  const clearAttention = (sessionId, { onlyIfReason = "" } = {}) => {
+  const clearAttention = (sessionId, { onlyIfReason = "", onlyIfReasons = null } = {}) => {
     const sid = String(sessionId || "").trim();
     if (!sid) return Promise.resolve({ ok: false, skipped: "empty" });
     return enqueue(async () => {
@@ -2577,6 +2578,12 @@ export function createSessionAutoPinController({
       if (!prev) return { ok: false, skipped: "not_tracked" };
       if (onlyIfReason && prev.reason !== onlyIfReason) {
         return { ok: false, skipped: "reason_mismatch" };
+      }
+      if (onlyIfReasons) {
+        const allowed = onlyIfReasons instanceof Set ? onlyIfReasons : new Set(onlyIfReasons);
+        if (!allowed.has(prev.reason)) {
+          return { ok: false, skipped: "reason_mismatch" };
+        }
       }
 
       delete state.entries[sid];
@@ -2603,6 +2610,13 @@ export function createSessionAutoPinController({
       return { ok: true, sessionId: sid, unpinned };
     }, sid);
   };
+
+  /**
+   * 点开查看会话后的自动缩回：
+   * 仅撤销已完成回复（turn_end）或异常（error）的自动置顶，
+   * 保留真正阻塞等待处理的审批（approval）与提问选卡（question），且绝不误撤用户手动置顶。
+   */
+  const markViewed = (sessionId) => clearAttention(sessionId, { onlyIfReasons: VIEW_DISMISSABLE_REASONS });
 
   const clearAllAutoPins = () =>
     enqueue(async () => {
@@ -2704,6 +2718,7 @@ export function createSessionAutoPinController({
   return {
     markNeedsAttention,
     clearAttention,
+    markViewed,
     clearAllAutoPins,
     reconcileWithRegistry,
     setEnabled,
@@ -2766,6 +2781,10 @@ export async function handleAutoPinsRequest(req, res, { controller = null } = {}
     if (action === "dismiss" && sessionId) {
       await controller.clearAttention(sessionId);
       return json(200, { ok: true, ...controller.getSnapshot() });
+    }
+    if (action === "viewed" && sessionId) {
+      const result = await controller.markViewed(sessionId);
+      return json(200, { ok: true, result, ...controller.getSnapshot() });
     }
     return json(400, { ok: false, error: `不支持的 action：${action || "(空)"}` });
   } catch (err) {
@@ -3229,13 +3248,15 @@ export function apply(ctx, config = {}) {
     try {
       const disposeAutoPinCmd = commandsSvc.register({
         name: "autopin",
-        description: "管理“AI回完/审批自动置顶，回复即自动撤销”提醒（支持 /autopin on | off | clear）",
-        input: { hint: "[留空查看状态 | on 开启 | off 关闭 | clear 一键撤销全部自动置顶]" },
+        description: "管理“AI回完/审批自动置顶，看过或回复即自动缩回”提醒（支持 /autopin on | off | clear | viewed）",
+        input: { hint: "[留空查看状态 | on 开启 | off 关闭 | clear 一键撤销全部自动置顶 | viewed <sid> 标记已看缩回]" },
         handler: async (invocation) => {
-          const subCmd = String(invocation?.rawInput ?? invocation?.input ?? "").trim().toLowerCase();
+          const rawArg = String(invocation?.rawInput ?? invocation?.input ?? "").trim();
+          const parts = rawArg ? rawArg.split(/\s+/) : [];
+          const subCmd = (parts[0] || "").toLowerCase();
           if (subCmd === "on" || subCmd === "enable") {
             await autoPinCtrl.setEnabled(true);
-            return "已开启 **待回自动置顶**：AI 回答完毕或等待审批时会自动置顶到最上方，你回复后自动撤销归位。";
+            return "已开启 **待回自动置顶**：AI 回答完毕或等待审批时会自动置顶到最上方；已完成回复点开看过即自动缩回，审批/待选处理后缩回。";
           }
           if (subCmd === "off" || subCmd === "disable") {
             await autoPinCtrl.setEnabled(false);
@@ -3244,6 +3265,12 @@ export function apply(ctx, config = {}) {
           if (subCmd === "clear" || subCmd === "reset") {
             const res = await autoPinCtrl.clearAllAutoPins();
             return `已清空全部自动待回提醒（共撤销 ${res.unpinnedCount} 条自动置顶，你手动置顶的对话均保持不动）。`;
+          }
+          if (subCmd === "viewed" || subCmd === "seen" || subCmd === "read") {
+            const targetSid = String(parts[1] || invocation?.session?.id || invocation?.sessionId || "").trim();
+            if (!targetSid) return JSON.stringify({ ok: false, skipped: "empty" });
+            const res = await autoPinCtrl.markViewed(targetSid);
+            return JSON.stringify(res);
           }
           autoPinCtrl.reconcileWithRegistry();
           const snap = autoPinCtrl.getSnapshot();

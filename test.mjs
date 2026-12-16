@@ -1964,3 +1964,153 @@ test("handleViewRequest 支持常见位图预览与下载，前端同时覆盖�
     assert.equal(extRe.test(`/tmp/${sample}`), true, `${sample} 应命中左键系统直开名单`);
   }
 });
+
+test("createSessionAutoPinController markViewed 与 handleAutoPinsRequest viewed 仅缩回已完成/异常自动置顶，保留审批/待选与手动置顶", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const tmpDir = mkdtempSync(join(tmpdir(), "dfr-autopin-viewed-"));
+  const storeFile = join(tmpDir, "auto-pinned-sessions.json");
+
+  try {
+    const pinnedList = ["s-manual"];
+    const unpinCalls = [];
+    const registry = {
+      list: () => [
+        { id: "w1", sessionIds: ["s-done", "s-err", "s-approval", "s-question", "s-manual"] },
+      ],
+      get pinnedSessionIds() { return [...pinnedList]; },
+      pinSession: async (sid) => {
+        const idx = pinnedList.indexOf(sid);
+        if (idx >= 0) pinnedList.splice(idx, 1);
+        pinnedList.unshift(sid);
+      },
+      unpinSession: async (sid) => {
+        unpinCalls.push(sid);
+        const idx = pinnedList.indexOf(sid);
+        if (idx >= 0) pinnedList.splice(idx, 1);
+      },
+    };
+
+    const ctrl = createSessionAutoPinController({ getWorkspaceRegistry: () => registry, storeFile });
+    await ctrl.markNeedsAttention("s-done", "turn_end");
+    await ctrl.markNeedsAttention("s-err", "error");
+    await ctrl.markNeedsAttention("s-approval", "approval");
+    await ctrl.markNeedsAttention("s-question", "question");
+    await ctrl.markNeedsAttention("s-manual", "turn_end");
+
+    // 1. 已完成(turn_end)和异常(error)会话点开看过 -> 自动缩回(unpin)
+    const rDone = await ctrl.markViewed("s-done");
+    assert.equal(rDone.ok, true);
+    assert.equal(rDone.unpinned, true);
+    assert.equal(pinnedList.includes("s-done"), false);
+
+    // 2. 通过 HTTP POST action="viewed" 缩回异常会话
+    const req = Readable.from([JSON.stringify({ action: "viewed", sessionId: "s-err" })]);
+    req.method = "POST";
+    req.headers = { host: "127.0.0.1:62564", origin: "http://127.0.0.1:62564" };
+    let status = 0;
+    let raw = "";
+    const res = {
+      writeHead: (code) => { status = code; },
+      end: (txt) => { raw = String(txt || ""); },
+    };
+    await handleAutoPinsRequest(req, res, { controller: ctrl });
+    assert.equal(status, 200);
+    const body = JSON.parse(raw);
+    assert.equal(body.ok, true);
+    assert.equal(body.result.unpinned, true);
+    assert.equal(pinnedList.includes("s-err"), false);
+
+    // 3. 审批(approval)和待选(question)阻塞会话点开看过 -> 绝不缩回
+    const rApp = await ctrl.markViewed("s-approval");
+    assert.equal(rApp.ok, false);
+    assert.equal(rApp.skipped, "reason_mismatch");
+    assert.equal(pinnedList.includes("s-approval"), true);
+
+    const rQ = await ctrl.markViewed("s-question");
+    assert.equal(rQ.ok, false);
+    assert.equal(rQ.skipped, "reason_mismatch");
+    assert.equal(pinnedList.includes("s-question"), true);
+
+    // 4. 手动置顶会话点开看过 -> 清角标但不取消手动置顶
+    const rManual = await ctrl.markViewed("s-manual");
+    assert.equal(rManual.ok, true);
+    assert.equal(rManual.unpinned, false);
+    assert.equal(pinnedList.includes("s-manual"), true);
+    assert.equal(ctrl.getSnapshot().items["s-manual"], undefined);
+    assert.deepEqual(unpinCalls, ["s-done", "s-err"]);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("client installSessionAutoPinBadgeController 点开/切离已完成自动置顶会话时自动发送 viewed，不误消审批会话", async () => {
+  const clientSrc = readFileSync(new URL("./client.js", import.meta.url), "utf8");
+  const start = clientSrc.indexOf("function installSessionAutoPinBadgeController(");
+  const end = clientSrc.indexOf("const PLUGIN_OWNED_SELECTOR =", start);
+  assert.ok(start > 0 && end > start, "应能定位 installSessionAutoPinBadgeController");
+
+  const fnCode = `
+    const AUTO_PIN_CACHE_KEY = "dfr_auto_pin_sessions_cache_v1";
+    const runtimeBetterSidebar = null;
+    const detectCurrentPageSessionId = () => "";
+    const getApiOrigin = () => "http://127.0.0.1:62564";
+    ${clientSrc.slice(start, end)}
+    return installSessionAutoPinBadgeController;
+  `;
+  const installCtrl = new Function(fnCode)();
+
+  const posted = [];
+  let serverItems = {
+    "s-done": { autoPinned: true, reason: "turn_end" },
+    "s-approval": { autoPinned: true, reason: "approval" },
+  };
+  let activeSid = "s-done";
+
+  const fakeFetch = async (url, init = {}) => {
+    if ((init.method || "GET") === "POST") {
+      const parsed = JSON.parse(init.body || "{}");
+      posted.push(parsed);
+      if (parsed.action === "viewed" && serverItems[parsed.sessionId]?.reason === "turn_end") {
+        delete serverItems[parsed.sessionId];
+      }
+      return { ok: true, json: async () => ({ ok: true, items: { ...serverItems } }) };
+    }
+    return { ok: true, json: async () => ({ ok: true, items: { ...serverItems } }) };
+  };
+
+  const fakeWin = {
+    localStorage: { getItem: () => null, setItem: () => {} },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const fakeDoc = {
+    visibilityState: "visible",
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const ctrl = installCtrl({}, {
+    document: fakeDoc,
+    window: fakeWin,
+    fetch: fakeFetch,
+    pollIntervalMs: 0,
+    viewDwellMs: 30,
+    getActiveSessionId: () => activeSid,
+  });
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0], { action: "viewed", sessionId: "s-done" });
+  assert.equal(ctrl.getItems()["s-done"], undefined);
+
+  // 切到审批会话并停留 -> 不应发送 viewed
+  activeSid = "s-approval";
+  ctrl.checkViewed();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(posted.length, 1);
+  assert.equal(ctrl.getItems()["s-approval"]?.reason, "approval");
+
+  ctrl.dispose();
+});
