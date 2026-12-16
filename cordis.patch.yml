@@ -1,6 +1,6 @@
 # dsh-finder-reveal bundle patch
 - insert:
     - id: finder-reveal
-      name: "dsh-finder-reveal"
+      name: "dsh-compact-preview-bslab"
       config:
         enabled: true

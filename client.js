@@ -1,11 +1,11 @@
 window.__ModuleLoader__.load({
-  id: "dsh-finder-reveal",
+  id: "dsh-compact-preview-bslab",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
     Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 
-    const name = "dsh-finder-reveal";
+    const name = "dsh-compact-preview-bslab";
     const inject = ["slots"];
 
     const STYLE_ID = "dsh-finder-reveal-style";
