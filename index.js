@@ -3141,18 +3141,20 @@ export function apply(ctx, config = {}) {
         description: "自动提炼本会话中心思想作为标题（或 /title 自定义标题）",
         input: { hint: "[留空自动提炼 | 自定义标题]" },
         handler: async (invocation) => {
+          const ok = (text) => ({ kind: "success", text });
+          const fail = (text) => ({ kind: "error", text });
           const session =
             invocation?.session ??
             invocation?.agent?.session ??
             (invocation?.sessionId ? ctx.get?.("sessions")?.get?.(invocation.sessionId) : null);
           const titles = ctx.get?.("sessionTitle");
           if (!session || !titles || typeof titles.rename !== "function") {
-            return "当前环境暂不支持修改会话标题。";
+            return fail("当前环境暂不支持修改会话标题。");
           }
           const custom = cleanGeneratedTitle(String(invocation?.rawInput ?? invocation?.input ?? ""));
           if (custom.length >= 2) {
             titles.rename(session, custom);
-            return `已将本会话标题修改为：**${custom}**`;
+            return ok(`已将本会话标题修改为：**${custom}**`);
           }
           const snippet = extractSessionDialogSnippet(session);
           const llm = safeCtxGet(ctx, "llm");
@@ -3163,9 +3165,9 @@ export function apply(ctx, config = {}) {
             provider: config?.titleProvider,
             model: config?.titleModel,
           });
-          if (!topic) return "暂未提取到足够的对话内容，无法生成标题。";
+          if (!topic) return fail("暂未提取到足够的对话内容，无法生成标题。");
           titles.rename(session, topic);
-          return `已根据本线程中心思想更新标题为：**${topic}**`;
+          return ok(`已根据本线程中心思想更新标题为：**${topic}**`);
         },
       });
       if (typeof ctx.effect === "function") {
@@ -3183,9 +3185,11 @@ export function apply(ctx, config = {}) {
         description: "一键置顶或取消置顶当前项目工作区（支持 /pin top | unpin | list）",
         input: { hint: "[留空切换置顶 | top 移到最顶 | unpin 取消置顶 | list 查看置顶清单]" },
         handler: async (invocation) => {
+          const ok = (text) => ({ kind: "success", text });
+          const fail = (text) => ({ kind: "error", text });
           const registry = safeCtxGet(ctx, "workspaceRegistry");
           if (!registry || typeof registry.list !== "function") {
-            return "当前环境暂未挂载工作区服务，无法执行项目置顶。";
+            return fail("当前环境暂未挂载工作区服务，无法执行项目置顶。");
           }
           const subCmd = String(invocation?.rawInput ?? invocation?.input ?? "").trim().toLowerCase();
           const allWorkspaces = registry.list() || [];
@@ -3195,10 +3199,10 @@ export function apply(ctx, config = {}) {
               .map((id) => allWorkspaces.find((w) => String(w?.id ?? w?.workspaceId ?? "") === id))
               .filter(Boolean);
             if (items.length === 0) {
-              return "当前还没有置顶任何项目。可在左侧项目行悬停点击图钉按钮，或在项目会话中输入 `/pin` 一键置顶。";
+              return ok("当前还没有置顶任何项目。可在左侧项目行悬停点击图钉按钮，或在项目会话中输入 `/pin` 一键置顶。");
             }
             const lines = items.map((w, idx) => `${idx + 1}. **${w.title || basenameOfPath(w.path)}**（\`${w.path}\`）`);
-            return `### 已置顶项目（共 ${items.length} 个）\n${lines.join("\n")}`;
+            return ok(`### 已置顶项目（共 ${items.length} 个）\n${lines.join("\n")}`);
           }
 
           const session =
@@ -3216,7 +3220,7 @@ export function apply(ctx, config = {}) {
             targetWs = allWorkspaces.find((w) => String(w?.path || "").trim() === cwd) || null;
           }
           if (!targetWs) {
-            return "未能识别当前会话所属的项目工作区，请直接在左侧项目列表悬停点击图钉按钮操作。";
+            return fail("未能识别当前会话所属的项目工作区，请直接在左侧项目列表悬停点击图钉按钮操作。");
           }
           const targetId = String(targetWs.id ?? targetWs.workspaceId ?? "");
           const action =
@@ -3228,12 +3232,14 @@ export function apply(ctx, config = {}) {
                   ? "pin"
                   : "toggle";
           const res = await applyWorkspacePinAction({ workspaceRegistry: registry, targetId, action });
-          if (!res.ok) return `项目置顶操作失败：${res.error || "未知错误"}`;
+          if (!res.ok) return fail(`项目置顶操作失败：${res.error || "未知错误"}`);
           const label = res.title || targetWs.title || basenameOfPath(targetWs.path) || targetId;
-          if (action === "move-top") return `已将置顶项目 **${label}** 移到最顶（第 1 位）。`;
-          return res.pinned
-            ? `已置顶项目 **${label}**（当前已固定在左侧项目列表顶部，重启不丢）。`
-            : `已取消置顶项目 **${label}**。`;
+          if (action === "move-top") return ok(`已将置顶项目 **${label}** 移到最顶（第 1 位）。`);
+          return ok(
+            res.pinned
+              ? `已置顶项目 **${label}**（当前已固定在左侧项目列表顶部，重启不丢）。`
+              : `已取消置顶项目 **${label}**。`,
+          );
         },
       });
       if (typeof ctx.effect === "function") {
@@ -3251,26 +3257,27 @@ export function apply(ctx, config = {}) {
         description: "管理“AI回完/审批自动置顶，看过或回复即自动缩回”提醒（支持 /autopin on | off | clear | viewed）",
         input: { hint: "[留空查看状态 | on 开启 | off 关闭 | clear 一键撤销全部自动置顶 | viewed <sid> 标记已看缩回]" },
         handler: async (invocation) => {
+          const ok = (text) => ({ kind: "success", text });
           const rawArg = String(invocation?.rawInput ?? invocation?.input ?? "").trim();
           const parts = rawArg ? rawArg.split(/\s+/) : [];
           const subCmd = (parts[0] || "").toLowerCase();
           if (subCmd === "on" || subCmd === "enable") {
             await autoPinCtrl.setEnabled(true);
-            return "已开启 **待回自动置顶**：AI 回答完毕或等待审批时会自动置顶到最上方；已完成回复点开看过即自动缩回，审批/待选处理后缩回。";
+            return ok("已开启 **待回自动置顶**：AI 回答完毕或等待审批时会自动置顶到最上方；已完成回复点开看过即自动缩回，审批/待选处理后缩回。");
           }
           if (subCmd === "off" || subCmd === "disable") {
             await autoPinCtrl.setEnabled(false);
-            return "已关闭 **待回自动置顶**（不会影响已手动置顶的对话；输入 `/autopin on` 可随时恢复）。";
+            return ok("已关闭 **待回自动置顶**（不会影响已手动置顶的对话；输入 `/autopin on` 可随时恢复）。");
           }
           if (subCmd === "clear" || subCmd === "reset") {
             const res = await autoPinCtrl.clearAllAutoPins();
-            return `已清空全部自动待回提醒（共撤销 ${res.unpinnedCount} 条自动置顶，你手动置顶的对话均保持不动）。`;
+            return ok(`已清空全部自动待回提醒（共撤销 ${res.unpinnedCount} 条自动置顶，你手动置顶的对话均保持不动）。`);
           }
           if (subCmd === "viewed" || subCmd === "seen" || subCmd === "read") {
             const targetSid = String(parts[1] || invocation?.session?.id || invocation?.sessionId || "").trim();
-            if (!targetSid) return JSON.stringify({ ok: false, skipped: "empty" });
+            if (!targetSid) return ok(JSON.stringify({ ok: false, skipped: "empty" }));
             const res = await autoPinCtrl.markViewed(targetSid);
-            return JSON.stringify(res);
+            return ok(JSON.stringify(res));
           }
           autoPinCtrl.reconcileWithRegistry();
           const snap = autoPinCtrl.getSnapshot();
@@ -3289,12 +3296,12 @@ export function apply(ctx, config = {}) {
                     return `${idx + 1}. **[${tag}]** ${title}（${pinNote}）`;
                   })
                   .join("\n");
-          return [
+          return ok([
             `### 待回自动置顶状态：${snap.enabled ? "🟢 已开启" : "⚪ 已关闭"}`,
             listText,
             "",
             "可用指令：`/autopin on` 开启 · `/autopin off` 关闭 · `/autopin clear` 一键全部撤回",
-          ].join("\n");
+          ].join("\n"));
         },
       });
       if (typeof ctx.effect === "function") {
