@@ -890,7 +890,7 @@ table[data-dfr-table="1"] code {
 }
 #${WS_PIN_FAB_ID} {
   position: fixed;
-  z-index: 1050;
+  z-index: 2147483000;
   display: none;
   align-items: center;
   gap: 2px;
@@ -4052,6 +4052,7 @@ table[data-dfr-table="1"] code {
         try {
           const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ workspaceId: id, action }),
           });
@@ -4107,6 +4108,7 @@ table[data-dfr-table="1"] code {
         try {
           const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "reconcile" }),
           });
@@ -4129,16 +4131,45 @@ table[data-dfr-table="1"] code {
         }
       };
 
-      const loadInitialPins = async () => {
-        if (!fetchImpl) return;
+      let initialPinsLoaded = false;
+      let initialRetryTimer = null;
+      const postLoadSyncTimers = [];
+      const RETRY_DELAYS_MS = [600, 1800, 4000];
+
+      const schedulePostLoadDomSync = () => {
+        for (const delay of [120, 500, 1500]) {
+          const t = setTimeout(() => {
+            if (!disposed) syncPinnedRowAttributes();
+          }, delay);
+          t?.unref?.();
+          postLoadSyncTimers.push(t);
+        }
+      };
+
+      const loadInitialPins = async (attempt = 0) => {
+        if (disposed || !fetchImpl) return;
         try {
-          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, { method: "GET" });
+          const resp = await fetchImpl(`${apiBase}/plugins/finder-reveal/workspace-pins`, {
+            method: "GET",
+            credentials: "same-origin",
+          });
           const data = await resp.json().catch(() => ({}));
           if (!disposed && resp.ok && data?.ok && Array.isArray(data.pinnedIds)) {
+            initialPinsLoaded = true;
             setWorkspacePinState(data.pinnedIds, Array.isArray(data.archivedIds) ? data.archivedIds : []);
+            schedulePostLoadDomSync();
             void reconcilePinnedOrderIfNeeded();
+            return;
           }
         } catch {}
+        if (!disposed && attempt < RETRY_DELAYS_MS.length) {
+          if (initialRetryTimer) clearTimeout(initialRetryTimer);
+          initialRetryTimer = setTimeout(() => {
+            initialRetryTimer = null;
+            void loadInitialPins(attempt + 1);
+          }, RETRY_DELAYS_MS[attempt]);
+          initialRetryTimer?.unref?.();
+        }
       };
 
       if (rootDoc?.body && typeof rootDoc.createElement === "function") {
@@ -4373,6 +4404,14 @@ table[data-dfr-table="1"] code {
             clearTimeout(syncDomTimer);
             syncDomTimer = null;
           }
+          if (initialRetryTimer) {
+            clearTimeout(initialRetryTimer);
+            initialRetryTimer = null;
+          }
+          for (const t of postLoadSyncTimers) {
+            clearTimeout(t);
+          }
+          postLoadSyncTimers.length = 0;
           clearHoveredRow();
           rootDoc?.removeEventListener?.("pointermove", onPointerMove, true);
           rootDoc?.removeEventListener?.("scroll", onScrollOrResize, true);
